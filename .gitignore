@@ -9,3 +9,6 @@ scripts/synth/results/
 
 # the project page's approved design sample (local reference, not published on Pages)
 docs/reference/project-page-sample.html
+CLAUDE.md
+.claude/
+/design/MERGE_NOTES.md
