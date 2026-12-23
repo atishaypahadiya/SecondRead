@@ -21,8 +21,9 @@ are placed on the caption track's word timing and rounded inward, so a boundary
 error leaves a little ad playing instead of removing content.
 
 Without the model it still skips: `adscript.py` finds reads by phrase rules,
-from how they open, what they offer and how the video comes back. Product
-plugs that are never called sponsored need the model.
+from how they open, what they offer and how the video comes back. Offers the
+rules are unsure of go to a small model (`qwen3:4b`, if installed), several at
+once, and are skipped only if both agree.
 
 Built as a personal project and run locally, on one machine, against a local
 model. It uses no third-party datasets or APIs (no SponsorBlock) and no API

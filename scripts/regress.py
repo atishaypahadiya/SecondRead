@@ -825,6 +825,46 @@ def unit_checks():
         server.covered({"start": 120.0, "end": 340.0}, found), server.covered({"start": 400.0, "end": 420.0}, found),
         server.covered({"start": 212.0, "end": 390.0}, holed)],
        [False, True, True, False, False])
+    # ---- the rules' unsure offers: a small model gives a second opinion on each, all at once, and both must agree
+    def asked(*said, agree=True):
+        lines = server.clean_lines([{"start": t, "end": t + 6.0, "text": x} for t, x in said])
+        unsure = []
+        alone = [x for x in adscript.find(lines, unsure=unsure) if x["action"] == "skip"]
+        agreed = [x for x in adscript.find(lines, confirmed=[(0, 999)] if agree else ()) if x["action"] == "skip"]
+        return len(alone), len(unsure) > 0, [(round(x["start"]), round(x["end"])) for x in agreed]
+    plug = (40, "If you like sleeping well, click the link in our description to try Lumen free for 60 days.")
+    quiet = [(0, "Today we are looking at how old bridges were built."), (8, "Most of them were made of stone and a lot of patience.")]
+    after = [(60, "So the first arch went up in the spring."), (68, "It took nine years to finish the rest.")]
+    patreon = (32, "You can hear more of this on our Patreon.")
+    eq("second opinion: a plug right after the show's Patreon is asked about, and skipped only once the model agrees",
+       [asked(*quiet, patreon, plug, *after), asked(*quiet, patreon, plug, *after, agree=False)[2]], [(0, True, [(40, 46)]), []])
+    eq("second opinion: the creator's own app is never asked about, nor skipped if the model says so",
+       asked(*quiet, (30, "This is my brand new banking app."), (36, "It helps you save."), (42, "Click the link in the description and use code BRIDGE to get 5 dollars."), *after),
+       (0, False, []))
+
+    def bits_job(n, reader):
+        said = [x for k in range(n) for x in ((k * 200 + 8, "Most of them were made of stone and a lot of patience."),
+                                              (k * 200 + 32, patreon[1]), (k * 200 + 40, plug[1]), (k * 200 + 60, "So the first arch went up in the spring."))]
+        lines = server.clean_lines([{"start": t, "end": t + 6.0, "text": x} for t, x in said])
+        job = {"video_id": "bitsVideo01", "lines": lines, "alines": lines, "hints": {}, "terms": [], "creator": "", "title": "", "final": [],
+               "position": 210.0, "calls": server.CallCache({})}
+        server.script_segments(job)
+        bits, keep = server.unsure_bits(job), (server.read_bit, server.publish)
+        server.read_bit, server.publish = reader, lambda job: None
+        try:
+            server.check_bits(job, bits)
+        finally:
+            server.read_bit, server.publish = keep
+        return [round(b[0]) // 200 for b in bits], sorted(round(f["start"]) for f in job["final"] if f["action"] == "skip")
+    together = threading.Barrier(3, timeout=5)
+
+    def reads_together(job, bit):
+        together.wait()   # breaks unless three bits are being read at the same moment
+        return True
+    eq("second opinion: three bits are read at the same time, from the playhead on, and each becomes its own skip",
+       bits_job(3, reads_together), ([1, 2, 0], [40, 240, 440]))
+    eq("second opinion: a bit without an answer plays, and the others still skip",
+       bits_job(3, lambda job, bit: None if 200 < bit[0] < 400 else True)[1], [40, 440])
     # ---- without the model, POST waits for the result: not past its limit, never with the lock held, not at all with the model
     keep_ready, keep_wait = server.model_ready, server.RULES_WAIT_S
     waited, lock_free = [], []
@@ -849,9 +889,13 @@ def unit_checks():
     wait_for("done", False, 5.0)
     wait_for("queued", False, 5.0, finish=True)
     wait_for("queued", False, 0.1)
+    t0 = time.time()
+    server.await_rules({"status": "classifying", "early": True})
+    early = time.time() - t0
     server.model_ready, server.RULES_WAIT_S = keep_ready, keep_wait
     eq("rules-only POST: answers when the job is done or at the limit, leaves the lock free, and never waits for the model",
        (waited[0] < 1, waited[1] < 1, 0.04 < waited[2] < 4, 0.09 < waited[3] < 4, lock_free), (True, True, True, True, [True]))
+    eq("rules-only POST: what the rules found is sent before the model has read the unsure bits", early < 0.09, True)
     return out
 
 

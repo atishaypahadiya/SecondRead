@@ -11,7 +11,7 @@ import re
 import admatch
 import adphrases
 
-SCRIPT_VERSION = 4
+SCRIPT_VERSION = 5
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show
@@ -490,8 +490,10 @@ def segment(track, start_w, end_w, brand, evidence, reason, action):
             "reason": reason[:500], "action": action, "source": "script"}
 
 
-def find(lines, terms=(), brands=(), creator=""):
-    """Sponsor segments in the transcript, in order. terms / brands: what the description names as sponsors."""
+def find(lines, terms=(), brands=(), creator="", unsure=None, confirmed=()):
+    """Sponsor segments in the transcript, in order. terms / brands: what the description names as sponsors.
+    unsure (a list) receives the (start, end) of each offer that is not proof enough alone; one in confirmed, spans a
+    second reader called a sponsor's, becomes a skip."""
     track = Track(lines)
     if len(track.words) < 20:
         return []
@@ -568,9 +570,17 @@ def find(lines, terms=(), brands=(), creator=""):
                 break
         a, b = e["w"], group[-1]["w_end"]
         returns = any(f["kind"] == "return" and 0 <= f["t"] - group[-1]["t_end"] <= RETURN_SOON_S for f in evs[i + 1:])
-        if e["kind"] == "offer" and OWN.search(" ".join(w[2] for w in track.words[max(0, a - 45):a])):
-            continue
         kinds = {g["sub"] or "thanks" for g in group}
+        # A plug can directly follow the show's own Patreon: for a second opinion that alone does not rule it out.
+        pitch = " ".join(w[2] for w in track.words[track.sentence_start(a):b + 1])
+        before = re.sub("patreon", "", " ".join(w[2] for w in track.words[max(0, a - 120):a]), flags=re.I)
+        ask = bool({"code", "percent", "trial"} & kinds) and not any(rx.search(x) for rx in (OWN, OWNER) for x in (pitch, before))
+        agreed = ask and any(x <= e["t"] and group[-1]["t_end"] <= y for x, y in confirmed)
+        doubt = (e["t"], group[-1]["t_end"])
+        if e["kind"] == "offer" and OWN.search(" ".join(w[2] for w in track.words[max(0, a - 45):a])) and not agreed:
+            if ask and unsure is not None:
+                unsure.append(doubt)
+            continue
         near = " ".join(w[2] for w in track.words[max(0, a - 60):min(len(track.words), b + 25)])
         domain = letters(next((d for d in (domain_name(g["text"]) for g in group) if d), ""))
         thanked = next((letters(brand_after(track, g["w"] + 1)) for g in group if g["kind"] == "thanks"), "")
@@ -580,9 +590,13 @@ def find(lines, terms=(), brands=(), creator=""):
         # A pitch that never says "sponsor": the site it sends you to was already being talked up by name.
         site = domain if len(domain) >= 4 and domain not in own and not (own and own in domain) else ""
         pitched = site and sum(names_brand(track, k, {site}) for k in range(max(0, a - 220), a)) >= 2
-        if OWN.search(near) and "thanks" not in kinds:
+        if OWN.search(near) and "thanks" not in kinds and not agreed:
+            if ask and unsure is not None:
+                unsure.append(doubt)
             continue
-        if not ("thanks" in kinds or (from_description or pitched and {"code", "percent", "trial"} & kinds) and len(kinds) >= 2 or {"code", "percent"} <= kinds and ({"link", "description", "qr"} & kinds or returns)):
+        if not ("thanks" in kinds or (from_description or pitched and {"code", "percent", "trial"} & kinds) and len(kinds) >= 2 or {"code", "percent"} <= kinds and ({"link", "description", "qr"} & kinds or returns)) and not agreed:
+            if ask and unsure is not None:
+                unsure.append(doubt)
             continue
         if not any(k in said for k in keys):
             keys.add(new_name(track, a))

@@ -37,6 +37,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -68,6 +69,12 @@ MODEL = "qwen3:14b"                                   # refine + word pass (and 
 DETECT_MODEL_PREF = env("DETECT_MODEL").strip() or MODEL
 DETECT_MODEL = MODEL                                  # resolved at startup
 SCRIPT_TAG = f"rules-{adscript.SCRIPT_VERSION}"           # the "model" of a result made without one
+BIT_MODEL = env("BIT_MODEL").strip() or "qwen3:4b"        # second opinion on the rules' unsure offers; "off" disables it
+BITS_AT_ONCE = 3            # more at once is no faster on one GPU (measured on an M4 Pro: 2.0 s a bit alone, 1.7-1.9 s with 4 or 8)
+BIT_BEFORE_S, BIT_AFTER_S = 30.0, 20.0
+BIT_TIMEOUT_S = 30
+MAX_BITS = 8
+BIT_VERSION = 1
 KEEP_ALIVE = -1                                       # keep the model loaded between calls
 # Staged cache versions. Each model call's raw output is cached per video and keyed by its inputs, so a
 # change only re-runs what it affects:
@@ -1088,13 +1095,17 @@ def result_ok(cached):
     return cached.get("model") == SCRIPT_TAG or (cached.get("model") == MODEL and bool(cached.get("calls")))
 
 
-def ollama_available():
+def installed(name):
     try:
         with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=2) as resp:
             tags = json.loads(resp.read().decode("utf-8"))
-        return any(m.get("name") == MODEL for m in tags.get("models", []))
+        return any(m.get("name") == name for m in tags.get("models", []))
     except (OSError, ValueError):
         return False
+
+
+def ollama_available():
+    return installed(MODEL)
 
 
 # ---------------------------------------------------------------------------
@@ -2284,11 +2295,87 @@ def chapter_segments(job):
     return out
 
 
-def script_segments(job):
+BIT_SYSTEM = """You read one piece of a YouTube transcript and say what it holds.
+verdict:
+- "sponsor_ad": somewhere in the piece the speaker pitches another company's product to the viewer with a sponsor thanks, a code, a link or an offer
+- "own_promo": the speaker only promotes their own shop, course, Patreon, podcast or videos
+- "content": anything else, including reviewing, testing or discussing products
+Examples:
+"...and that is why the bridge fell. We'll be right back." -> {"about":"explaining why a bridge fell","verdict":"content"}
+"Before we go on, thanks to Loomly for sponsoring. Loomly plans your posts. Go to loomly.com/jo for 20% off." -> {"about":"pitching Loomly with a discount link","verdict":"sponsor_ad"}
+"I've used Loomly for a month and the calendar is slow, so I give it a six." -> {"about":"reviewing Loomly","verdict":"content"}
+"My new course is out, link below, and join the Patreon." -> {"about":"promoting the speaker's own course","verdict":"own_promo"}
+"When I run my shop I need a till that works. That's why I use Payzo. Start your free trial at payzo.com/jo." -> {"about":"pitching Payzo with a free trial","verdict":"sponsor_ad"}"""
+BIT_SCHEMA = {"type": "object", "required": ["about", "verdict"],   # "about" first: judged before describing, most bits came back as ads
+              "properties": {"about": {"type": "string"}, "verdict": {"type": "string", "enum": ["content", "own_promo", "sponsor_ad"]}}}
+
+
+def unsure_bits(job):
+    """The offers the rules found but would not skip alone, those said close together as one, the playhead's first."""
+    skips, out = [f for f in job["final"] if f.get("action") == "skip"], []
+    for a, b in sorted(set(job.get("unsure") or ())):
+        if any(a < s["end"] and b > s["start"] for s in skips):
+            continue
+        if out and a - out[-1][1] <= adscript.GAP_AFTER_OFFER_S:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    position = job.get("position", 0.0)
+    return sorted(out, key=lambda x: (x[1] < position, x[0]))[:MAX_BITS]
+
+
+def read_bit(job, bit):
+    """Does the small model call this bit a sponsor's ad? None when it cannot say."""
+    alines = job["alines"]
+    idx = [k for k, l in enumerate(alines) if l["end"] > bit[0] - BIT_BEFORE_S and l["start"] < bit[1] + BIT_AFTER_S]
+    if QUOTED_AD_RE.search(" ".join(alines[k]["text"] for k in idx)):   # finalize looks only at the edges of a skip
+        return False
+    terms = ", ".join((job.get("terms") or [])[:6])
+    prompt = (f"Video: {job['title']}\nChannel: {job.get('creator') or ''}\n" + (f"The description links to: {terms}\n" if terms else "")
+              + "\n".join(f"{n}| {alines[k]['text']}" for n, k in enumerate(idx)))
+    payload = {"model": BIT_MODEL, "stream": False, "think": False, "format": BIT_SCHEMA, "keep_alive": "3m",   # 5.5 GB while loaded
+               "messages": [{"role": "system", "content": BIT_SYSTEM}, {"role": "user", "content": prompt}],
+               "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 120}}
+    req = urllib.request.Request(f"{OLLAMA}/api/chat", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
+
+    def compute():
+        for last in (False, True):
+            try:
+                with urllib.request.urlopen(req, timeout=BIT_TIMEOUT_S) as resp:
+                    return json.loads(json.loads(resp.read().decode("utf-8"))["message"]["content"])
+            except (OSError, ValueError, KeyError):
+                if last:
+                    raise
+    try:
+        out, _ = job["calls"].get(f"bit|{bit[0]}|{bit[1]}|{prompt}", BIT_VERSION, compute, model=BIT_MODEL)
+    except (OSError, ValueError, KeyError) as e:
+        log(f"[{job['video_id']}] bit {fmt_time(bit[0])}: no answer ({e!r}); it plays")
+        return None
+    log(f"[{job['video_id']}] bit {fmt_time(bit[0])}: {out.get('verdict')} ({str(out.get('about'))[:80]})")
+    return out.get("verdict") == "sponsor_ad"
+
+
+def check_bits(job, bits):
+    """Ask about every bit at once. Rules and model must agree: a bit called an ad is cut by the rules, under their own guards."""
+    agreed = []
+    with ThreadPoolExecutor(BITS_AT_ONCE) as pool:
+        asked = {pool.submit(read_bit, job, b): b for b in bits}
+        for done in as_completed(asked):
+            if not done.result():
+                continue
+            agreed.append(asked[done])
+            for seg in script_segments(job, agreed):
+                if seg["action"] == "skip" and not any(f.get("action") == "skip" and overlaps(f, seg) for f in job["final"]):
+                    job["final"] = [f for f in job["final"] if not (f.get("source") == "script" and overlaps(f, seg))] + [seg]
+            publish(job)
+
+
+def script_segments(job, confirmed=()):
     """The rules-only sponsor reads, cut on the original track. What a creator's own ad chapter already covers is left to it."""
     lines, alines, out = job["lines"], job["alines"], []
     chapters = [f for f in job["final"] if f.get("source") == "chapter"]
-    for seg in adscript.find(alines, job.get("terms") or (), job["hints"].get("brands") or (), job.get("creator") or ""):
+    unsure = job["unsure"] = []
+    for seg in adscript.find(alines, job.get("terms") or (), job["hints"].get("brands") or (), job.get("creator") or "", unsure, confirmed):
         if alines is not lines:
             s, e = map_to_original(seg, alines, lines)
             seg["start"], seg["end"] = lines[s]["start"], lines[e]["end"]
@@ -2325,9 +2412,16 @@ def plan_job(job):
         if chapter_segs:
             publish(job)   # a chapter skip need not wait for the phrase rules
         job["final"].extend(script_segments(job))
+        bits = unsure_bits(job)
+        if bits and not installed(BIT_MODEL):
+            bits = []
         with jobs_lock:
-            job.update(rules_only=True, n_windows=len(wins), n_sent=0, pending=[], units_all=[])
+            job.update(rules_only=True, n_windows=len(wins), n_sent=0, pending=[("bits", bits)] if bits else [], units_all=[])
         publish(job)
+        if bits:
+            with jobs_lock:
+                job["early"] = True   # what the rules are sure of need not wait for the model
+                job_settled.notify_all()
         return
     hint_cands = hint_candidates(job)  # may drop too-common terms from job["terms"]
     terms = job["terms"]
@@ -2593,6 +2687,9 @@ def run_unit(job, unit):
     if unit[0] == "leadin":
         check_leadin(job, unit[1])
         return
+    if unit[0] == "bits":
+        check_bits(job, unit[1])
+        return
     if unit[0] == "integration":
         check_integration(job, unit[1])
         return
@@ -2673,7 +2770,7 @@ def disclosure_only(seg, lines):
 # (synthetic s14: a scam-awareness video, skipped for 22-27 s.) The pitch has every ad marker, so only its framing
 # says it is quoted. Searched in the lines around its start and its end.
 QUOTED_AD_RE = re.compile(
-    r"\bword for word\b|\bverbatim\b|"
+    r"\bword for word\b|\bverbatim\b|\bslating (?:it|this)\b|"
     r"\bread (?:you|out) (?:the|their|his|her|its|this|that|a|an) (?:\w+ ){0,2}(?:script|pitch|ad|advert|commercial|example|message|email|text)\b|"
     r"\b(?:the|their|this|that) (?:exact|actual|original|full) (?:script|pitch|wording)\b|"
     r"\bthat'?s (?:it,? )?(?:that'?s )?the (?:whole|entire) (?:ad|advert|pitch|script|commercial)\b|"
@@ -2876,7 +2973,7 @@ def await_rules(job):
     if model_ready():
         return
     with job_settled:   # released while waiting
-        job_settled.wait_for(lambda: job["status"] in ("done", "error"), RULES_WAIT_S)
+        job_settled.wait_for(lambda: job["status"] in ("done", "error") or job.get("early"), RULES_WAIT_S)
 
 
 def pick_job():
@@ -2936,7 +3033,7 @@ def worker_step():
             job["work_s"] += time.time() - t0
             publish(job)
             save_partial(job)
-            if unit[0] != "leadin":
+            if unit[0] not in ("leadin", "bits"):
                 queue_leadin_checks(job)   # after the publish: a skip is out before its lead-in is looked at
     except Exception as e:  # noqa: BLE001
         raise JobError(job, e) from e
