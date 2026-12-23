@@ -530,6 +530,12 @@ def unit_checks():
                                (32, "तो चलिए वापस आते हैं वीडियो पर।"), (40, "पहला पुल नदी के ऊपर बना था।"))], ["skip"])
     eq("rules: a Hindi denial is not a read",
        found(*hindi, (16, "यह वीडियो स्पॉन्सर्ड नहीं है।"), (24, "लिंक डिस्क्रिप्शन में है।"), (32, "पहला पुल नदी के ऊपर बना था।")), [])
+    # hostile captions: these three repeats took exponential time in one pattern each
+    t0 = time.time()
+    for unit in ("10% " + "tak ka " * 4000, "10% " + "तक का " * 4000, "दस परसेंट " + "तक का " * 4000, "now, " * 4000, "अब " * 4000,
+                 "9" * 20000, "a-" * 10000, "slash " * 4000):
+        adscript.find(server.clean_lines([{"start": 0.0, "end": 60.0, "text": unit}]))
+    eq("rules: repeated or endless caption text is read in linear time", time.time() - t0 < 20, True)
     # integrations: where a sponsor's product may be in use, then the keep marker from the line labels
     build = [said_line(0.0, "today we build a bakery site"), said_line(10.0, "i am building it in pagecraft and they are sponsoring this part of the video"),
              said_line(20.0, "first the header with her logo"), said_line(30.0, "then the hours block"), said_line(40.0, "the menu goes in a grid"),

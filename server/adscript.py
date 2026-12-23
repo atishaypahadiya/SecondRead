@@ -9,7 +9,7 @@ import re
 
 import adphrases
 
-SCRIPT_VERSION = 2
+SCRIPT_VERSION = 3
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show
@@ -50,7 +50,7 @@ OFFER = {
     "link": rf"\b[\w-]+ ?\. ?{TLD} ?(?:/|slash) ?\w+|\bdot {TLD} (?:/|slash) \w+|"
             r"\b\w+(?:com|org|net|io|app) (?:forward )?slash \w+|\b\w+ (?:com|org|net|io|co|app|ai|so|dev|gg|tv|me) ?(?:/|(?:forward )?slash) ?\w+|"
             r"\b[\w-]{2,}\.[a-z]{2,8}/\w+",
-    "code": r"\b(?:use|using|with|enter) (?:the |my |our |promo |discount |checkout |that )*code\b(?! (?:like|to|that|in|is|and|for|or|which|it)\b)|\bpromo ?code\b|\bcode [A-Z][A-Z0-9]{3,}\b|\bcheckout code\b",
+    "code": r"\b(?:use|using|with|enter) (?:the |my |our |promo |discount |checkout |that ){0,4}code\b(?! (?:like|to|that|in|is|and|for|or|which|it)\b)|\bpromo ?code\b|\bcode [A-Z][A-Z0-9]{3,}\b|\bcheckout code\b",
     "percent": r"\b\d+ ?(?:%|percent) (?:off|discount)\b|\b\w+ ?(?:%|percent) off\b|\bhalf off\b|\$ ?\d+ off\b|\b\w+ dollars off\b|\b(?:big|exclusive|special) (?:\d+% )?discount\b",
     "trial": r"\bfree trial\b|\bfree (?:[\w-]+ ){0,3}for (?:a|one|life|your first)\b|\b(?:days?|months?|weeks?) (?:of )?(?:[\w ]{0,14})?free\b|\bfree for (?:\d+|\w+ (?:days?|weeks?|months?))|\b\$1 per month\b|\bmoney.?back guarantee\b|\bno credit card\b|\bget started (?:building )?(?:for )?free\b|\btry it (?:totally |right now |now )?(?:for )?free\b",
     "qr": r"\b(?:scan|scanning|use|hit) (?:\w+ ){0,3}qr code\b|\b(?:this|my) qr code\b|\bscan (?:the|this|my) code\b",
@@ -61,7 +61,7 @@ OFFER = {
 WEAK = r"\b\w+ slash \w+|\b(?:head (?:over )?to|sign up|learn more at|get started|check (?:them|it) out|download the|go to)\b"
 
 RETURN = (
-    r"\b(?:now,? |and now,? |okay,? |alright,? |all right,? |anyways?,? |so,? |and with that,? |with that,? |but )*"
+    r"\b(?:now,? |and now,? |okay,? |alright,? |all right,? |anyways?,? |so,? |and with that,? |with that,? |but ){0,6}"
     r"(?:let'?s (?:just )?(?:get |jump |go |dive )?(?:right )?back (?:to|into|in)\b|"
     r"(?:right )?back to (?:the|our|this|today'?s) (?:show|story|stories|video|episode|investigation|podcast|game|build|topic|main)\b|"
     r"welcome back\b|we(?:'re| are) back\b|"
@@ -97,12 +97,13 @@ SKIP_WORDS = {"the", "a", "an", "our", "my", "this", "today", "today's", "video"
 STOPS = ".?!)]।"             # ")" ends a sound note: "(bright music)"
 
 
+LONG_WORD = re.compile(r"(\S{60})\S+")   # no real word is this long, and matching slows with the square of its length
 NUKTA = str.maketrans(dict(zip("\u0958\u0959\u095a\u095b\u095c\u095d\u095e\u095f", "कखगजडढफय")) | {"\u093c": None, "’": "'"})
 
 
 def plain(text):
     """Captions spell dotted Devanagari letters two ways, and often drop the dot: matching ignores it."""
-    return text.translate(NUKTA)
+    return LONG_WORD.sub(r"\1", text.translate(NUKTA))
 
 
 def letters(text):
