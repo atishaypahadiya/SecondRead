@@ -97,13 +97,13 @@ SKIP_WORDS = {"the", "a", "an", "our", "my", "this", "today", "today's", "video"
 STOPS = ".?!)]।"             # ")" ends a sound note: "(bright music)"
 
 
-LONG_WORD = re.compile(r"(\S{60})\S+")   # no real word is this long, and matching slows with the square of its length
+LONG_WORD = re.compile(r"(\S{60})\S*(\S)")   # keeps the last character: it may end a sentence; no real word is this long, and matching slows with the square of its length
 NUKTA = str.maketrans(dict(zip("\u0958\u0959\u095a\u095b\u095c\u095d\u095e\u095f", "कखगजडढफय")) | {"\u093c": None, "’": "'"})
 
 
 def plain(text):
     """Captions spell dotted Devanagari letters two ways, and often drop the dot: matching ignores it."""
-    return LONG_WORD.sub(r"\1", text.translate(NUKTA))
+    return text.translate(NUKTA)
 
 
 def letters(text):
@@ -118,7 +118,7 @@ class Track:
         pos = 0
         for i, l in enumerate(lines):
             for w in l.get("words") or [[l["start"], l["end"], l["text"]]]:
-                text = str(w[2]).strip()
+                text = LONG_WORD.sub(r"\1\2", str(w[2]).strip())
                 if not text:
                     continue
                 self.words.append((float(w[0]), float(w[1]), text))
@@ -200,8 +200,8 @@ def spoken_brand(track, w):
 
 
 def domain_name(text):
-    m = (re.search(rf"\b([\w-]{{3,}}) ?\. ?{TLD}\b", text, re.I)
-         or re.search(rf"\b([\w-]{{3,}})(?: dot | |\.)(?:{TLD}|so) ?(?:/|(?:forward )?slash)", text, re.I))
+    m = (re.search(rf"\b([\w-]{{3,63}}) ?\. ?{TLD}\b", text, re.I)
+         or re.search(rf"\b([\w-]{{3,63}})(?: dot | |\.)(?:{TLD}|so) ?(?:/|(?:forward )?slash)", text, re.I))
     return m.group(1) if m else ""
 
 

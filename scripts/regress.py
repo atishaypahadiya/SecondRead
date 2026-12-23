@@ -533,7 +533,8 @@ def unit_checks():
     # hostile captions: these three repeats took exponential time in one pattern each
     t0 = time.time()
     for unit in ("10% " + "tak ka " * 4000, "10% " + "तक का " * 4000, "दस परसेंट " + "तक का " * 4000, "now, " * 4000, "अब " * 4000,
-                 "9" * 20000, "a-" * 10000, "slash " * 4000):
+                 "9" * 20000, "a-" * 10000, "slash " * 4000,
+                 "we talk about bridges for a while and this video is sponsored by " + "a-" * 40000 + "a. use code bridge for 20% off"):
         adscript.find(server.clean_lines([{"start": 0.0, "end": 60.0, "text": unit}]))
     eq("rules: repeated or endless caption text is read in linear time", time.time() - t0 < 20, True)
     # integrations: where a sponsor's product may be in use, then the keep marker from the line labels
