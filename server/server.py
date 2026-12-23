@@ -40,6 +40,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import adscript  # server/adscript.py: sponsor reads by rules alone, for when the model is not installed
 import intel  # server/intel.py: ad intelligence (tier-1 metrics, idle-only tier-2 Qwen analysis)
 import stats  # server/stats.py: SQLite store, brand normalization, metrics, dashboard
 
@@ -66,6 +67,7 @@ MODEL = "qwen3:14b"                                   # refine + word pass (and 
 # with >= 32 GB. Default: one model for everything.
 DETECT_MODEL_PREF = env("DETECT_MODEL").strip() or MODEL
 DETECT_MODEL = MODEL                                  # resolved at startup
+SCRIPT_TAG = f"rules-{adscript.SCRIPT_VERSION}"           # the "model" of a result made without one
 KEEP_ALIVE = -1                                       # keep the model loaded between calls
 # Staged cache versions. Each model call's raw output is cached per video and keyed by its inputs, so a
 # change only re-runs what it affects:
@@ -1057,6 +1059,31 @@ def model_loaded(name):
         return False
 
 
+_model_ready = (0.0, False)
+MODEL_READY_TTL_S = 30.0
+
+
+def model_ready():
+    """Is the model installed and Ollama up? Remembered briefly: it is asked on every request."""
+    global _model_ready
+    at, ready = _model_ready
+    if time.time() - at > MODEL_READY_TTL_S:
+        ready = ollama_available()
+        _model_ready = (time.time(), ready)
+    return ready
+
+
+def result_ok(cached):
+    """Was this result made by what runs now? A model result stays good after the model is removed; a rules-only one
+    is redone when the rules change or the model is back. A model-tagged result that never called the model holds
+    nothing the rules cannot improve on."""
+    if not cached or cached.get("versions") != versions():
+        return False
+    if model_ready():
+        return cached.get("model") == MODEL
+    return cached.get("model") == SCRIPT_TAG or (cached.get("model") == MODEL and bool(cached.get("calls")))
+
+
 def ollama_available():
     try:
         with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=2) as resp:
@@ -1925,7 +1952,7 @@ def stored_result(video_id, build):
     cached = load_cache(video_id)
     if not cached:
         return None, "nothing stored"
-    if cached.get("partial") or cached.get("versions") != versions() or cached.get("model") != MODEL:
+    if cached.get("partial") or not result_ok(cached):
         return None, "stored by other versions"
     return list(cached.get("segments") or []), "disk"
 
@@ -1994,8 +2021,7 @@ def settle_instant(video_id, segments, how):
 
 def cache_valid(cached, thash, inputs=None):
     """Final segments can be served as-is only if nothing changed."""
-    return (bool(cached) and cached.get("hash") == thash and cached.get("model") == MODEL
-            and cached.get("versions") == versions() and cached.get("inputs") == inputs)
+    return result_ok(cached) and cached.get("hash") == thash and cached.get("inputs") == inputs
 
 
 def clean_capture(raw):
@@ -2254,6 +2280,34 @@ def chapter_segments(job):
     return out
 
 
+def script_segments(job):
+    """The rules-only sponsor reads, cut on the original track. What a creator's own ad chapter already covers is left to it."""
+    lines, alines, out = job["lines"], job["alines"], []
+    chapters = [f for f in job["final"] if f.get("source") == "chapter"]
+    for seg in adscript.find(alines, job.get("terms") or (), job["hints"].get("brands") or (), job.get("creator") or ""):
+        if alines is not lines:
+            s, e = map_to_original(seg, alines, lines)
+            seg["start"], seg["end"] = lines[s]["start"], lines[e]["end"]
+        over = [c for c in chapters if overlaps(seg, c)]
+        for c in over:
+            if seg["start"] < c["start"] - MIN_SKIP_S:
+                seg["end"] = min(seg["end"], c["start"])
+            else:
+                seg["start"] = max(seg["start"], c["end"])
+        if over and seg["end"] - seg["start"] < DISCLOSURE_MAX_S:
+            continue
+        if seg["action"] == "skip":
+            floor = max([f["end"] for f in out + chapters if f["end"] <= seg["start"]], default=0.0)
+            lead = break_leadin(lines, seg["start"], floor)
+            if lead:
+                seg["start"] = lead[0]
+            seg["end"] = round(max(seg["start"], seg["end"] - END_INSET_S), 2)
+        seg.update(line_start=seg["start"], line_end=seg["end"])
+        out.append(seg)
+        log(f"[{job['video_id']}] rules: {seg['action']} {fmt_time(seg['start'])}-{fmt_time(seg['end'])} {seg['brand']!r} ({seg['reason']})")
+    return out
+
+
 def plan_job(job):
     """Build the ordered list of units to run, done once per job: chapter fast path (no model call), hint regions
     (straight to refine), then prefiltered detect windows in playhead order."""
@@ -2263,6 +2317,12 @@ def plan_job(job):
     if chapter_segs:
         job["final"].extend(chapter_segs)  # published below, once the plan exists (still before any model call)
     job["final"].extend(rule_segments(job))
+    if not model_ready():
+        job["final"].extend(script_segments(job))
+        with jobs_lock:
+            job.update(rules_only=True, n_windows=len(wins), n_sent=0, pending=[], units_all=[])
+        publish(job)
+        return
     hint_cands = hint_candidates(job)  # may drop too-common terms from job["terms"]
     terms = job["terms"]
     regions = [(c["start"] - HINT_REGION_PAD_S, c["end"] + HINT_REGION_PAD_S) for c in hint_cands]
@@ -2703,7 +2763,7 @@ def finish_job(job):
     job["validated_at"] = time.time()   # made from the captions just now (the cache file is written below)
     sync_stats(job, segments)  # also sets brand_canonical on each segment
     save_cache(video_id, {"videoId": video_id, "versions": versions(), "hash": job["hash"], "inputs": job.get("inputs"),
-                          "lang": job["lang"], "title": job["title"], "meta": job_meta(job), "model": MODEL,
+                          "lang": job["lang"], "title": job["title"], "meta": job_meta(job), "model": SCRIPT_TAG if job.get("rules_only") else MODEL,
                           "segments": segments, "calls": job["calls"].calls, "transcript": job["lines"]})
     job_time = time.time() - job["t_start"]
     if job["ttfs"] is None and any(x["action"] == "skip" for x in segments):
@@ -2826,7 +2886,7 @@ def worker_step():
         if needs_plan:
             plan_job(job)  # the next step pops the first window
         elif unit is None:
-            if (job.get("repeats_planned") or not plan_repeats(job)) and \
+            if job.get("rules_only") or (job.get("repeats_planned") or not plan_repeats(job)) and \
                     (job.get("integrations_planned") or not plan_integrations(job)):
                 finish_job(job)
         else:
@@ -3045,7 +3105,7 @@ def start_or_get_job(video_id, lang, lines, title="", meta=None, alines=None, al
                 if len(finished) >= MAX_JOBS_IN_MEMORY:
                     for v in finished[: len(finished) - MAX_JOBS_IN_MEMORY + 1]:
                         del jobs[v]
-                prior_calls = cached.get("calls") if cached and cached.get("hash") == thash and cached.get("model") == MODEL else None
+                prior_calls = cached.get("calls") if cached and cached.get("hash") == thash else None
                 job = {**base, "status": "queued", "segments": [], "calls": CallCache(prior_calls), "final": [], "pending": None,
                        "n_windows": 0, "n_sent": 0, "ttfs": None, "t_start": time.time(), "work_s": 0.0}
                 jobs[video_id] = job
@@ -3160,7 +3220,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/health":
             ok = ollama_available()
             # build: so the popup can say when the running server is older than the extension's files
-            return self.send_json(200, {"ok": True, "model": MODEL, "ollama": ok, "loaded": ok and model_loaded(MODEL),
+            return self.send_json(200, {"ok": True, "model": MODEL, "ollama": ok, "rules": SCRIPT_TAG, "loaded": ok and model_loaded(MODEL),
                                         "build": CLIENT_BUILD})
         if u.path == "/stored":
             if not extension_request(self.headers):
@@ -3208,7 +3268,7 @@ class Handler(BaseHTTPRequestHandler):
                     touch(job)
             if not job:
                 cached = load_cache(vid)
-                if cached and cached.get("versions") == versions() and cached.get("model") == MODEL:
+                if result_ok(cached):
                     return self.send_json(200, {"status": "done", "segments": cached.get("segments", []), "cached": True})
                 return self.send_json(404, {"error": "unknown"})
             return self.send_json(200, public_job(job))

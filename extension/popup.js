@@ -279,6 +279,7 @@ function checkServer() {
     if (!res || !res.ok) return setStatus('sr-dot--ring', 'server offline', 'start it: python3 server/server.py');
     // A server that was not restarted after an update answers with older code: it has no "today" total, for one.
     if (res.build !== res.extensionBuild) return setStatus('sr-dot--ring', 'restart server', 'restart the server: it is older than the extension');
+    if (!res.ollama && res.rules) return setStatus('sr-dot--ink', 'scripts only', `Skipping by phrase rules. For the harder ads too, start Ollama with ${res.model}.`);
     if (!res.ollama) return setStatus('sr-dot--ring', 'model offline', `start Ollama, or pull ${res.model}`);
     if (res.loaded === false) return setStatus('sr-dot--ink is-live', 'loading model', `${res.model} is not loaded yet; the first video will be slow`);
     setStatus('sr-dot--ink', 'server ready', `${res.model} loaded`);

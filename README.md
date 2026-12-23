@@ -20,6 +20,10 @@ transcript and contains a sponsor cue; without that it is labeled at most. Cuts
 are placed on the caption track's word timing and rounded inward, so a boundary
 error leaves a little ad playing instead of removing content.
 
+Without the model it still skips: `adscript.py` finds reads by phrase rules,
+from how they open, what they offer and how the video comes back. Product
+plugs that are never called sponsored need the model.
+
 Built as a personal project and run locally, on one machine, against a local
 model. It uses no third-party datasets or APIs (no SponsorBlock) and no API
 keys. It is not distributed.
@@ -448,11 +452,11 @@ kill %1
 ## Local setup
 
 Requirements: macOS (for the LaunchAgent; the server itself is portable),
-Python 3.8+, Chrome, [Ollama](https://ollama.com). Node is optional and only
+Python 3.8+, Chrome. [Ollama](https://ollama.com) and the model are optional. Node is optional and only
 runs the wiring test.
 
 ```sh
-# 1. Ollama and the model
+# 1. Ollama and the model (optional)
 ollama pull qwen3:14b
 ollama pull nomic-embed-text          # optional: the topic-fit metric on the dashboard
 
@@ -536,6 +540,7 @@ extension/
 server/
   server.py         API, scheduler, prompts, evidence gate, snapping, cache
   stats.py          SQLite store, brand names, code vault, metrics, dashboard
+  adscript.py       phrase rules that find reads when the model is not installed
   intel.py          ad analysis: metrics at job end, model only when idle
   testset.md        test videos, expectations, human verdicts, speed table
   testset.json      the same expectations for scripts/regress.py

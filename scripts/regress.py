@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "server"))
 
 import server  # noqa: E402
 import stats  # noqa: E402
+import adscript
 import intel  # noqa: E402
 
 DEFAULT_TOL = 1.5
@@ -486,6 +487,28 @@ def unit_checks():
             "duration": 120.0, "terms": [], "hints": {"brands": []}}
     eq("chapters: a chapter running 20+ s past its last sponsor cue ends at that cue's last word (s22: 52 s of podcast skipped)",
        [(s["start"], s["end"]) for s in server.chapter_segments(cjob)], [(0.0, 12.8)])
+    # reads found by rules alone (no model): invented lines, one per rule that a real or scripted video needed
+    def found(*said, **kw):
+        lines = server.clean_lines([{"start": t, "end": t + 6.0, "text": x} for t, x in said])
+        return [(s["action"], round(s["start"]), round(s["end"])) for s in adscript.find(lines, **kw)]
+    talk = [(0, "Today we are looking at how old bridges were built."), (8, "Most of them were made of stone and a lot of patience.")]
+    more = [(60, "So the first arch went up in the spring."), (68, "It took nine years to finish the rest.")]
+    offer = [(26, "Go to lumen.com/bridges and use code BRIDGE for 20% off.")]
+    eq("rules: opener, pitch and offer are one skip that ends at the offer",
+       found(*talk, (16, "This video is sponsored by Lumen."), (20, "Lumen makes lamps that last."), *offer, *more), [("skip", 16, 32)])
+    eq("rules: a disclosure with nothing sold after it is a label",
+       found(*talk, (16, "This video is sponsored by Lumen."), (22, "More about them at the end."), *more), [("show", 16, 22)])
+    eq("rules: a read and its reminder two minutes later leave the video between them alone (synthetic s24: 105 s skipped)",
+       [a for a, _, _ in found(*talk, (16, "This video is sponsored by Lumen."), (20, "Lumen makes lamps that last."), *offer, *more,
+                               (90, "The second arch was harder."), (110, "The river kept rising."),
+                               (130, "Thanks again to Lumen for sponsoring this video, use code BRIDGE for 20% off."))], ["skip", "skip"])
+    eq("rules: back-to-back reads are two skips",
+       [a for a, _, _ in found(*talk, (16, "Support for the show comes from Lumen."), *offer, (34, "Support for the show comes from Paperline."),
+                               (42, "Start a free trial at paperline.com/show."), *more)], ["skip", "skip"])
+    eq("rules: a denied or reported sponsorship is not a read",
+       found(*talk, (16, "They did not sponsor this and it is not sponsored by Lumen."), (24, "The state sponsored the bridge."), *more), [])
+    eq("rules: the creator's own merch and membership are never skipped",
+       found(*talk, (16, "Join our Patreon and use code BRIDGE for 20% off our merch."), (24, "The link is in the description."), *more), [])
     # integrations: where a sponsor's product may be in use, then the keep marker from the line labels
     build = [said_line(0.0, "today we build a bakery site"), said_line(10.0, "i am building it in pagecraft and they are sponsoring this part of the video"),
              said_line(20.0, "first the header with her logo"), said_line(30.0, "then the hours block"), said_line(40.0, "the menu goes in a grid"),
@@ -730,6 +753,7 @@ def main():
     paths = (server.CACHE_DIR, stats.DB_PATH, server.RESULTS_MD, server.FEEDBACK_JSONL)
     if server.CACHE_DIR != DATA_DIR or not all(os.path.realpath(p).startswith(os.path.realpath(DATA_DIR)) for p in paths):
         sys.exit(f"regress: not isolated, refusing to run: {paths}")
+    server.model_ready = lambda: True   # these rows replay stored model outputs, whether or not the model is installed here
     intel._embed_available = False  # no embedding calls during regression
     server.log = lambda *a: None  # quiet; set SR_REGRESS_VERBOSE=1 to see the pipeline log
     if os.environ.get("SR_REGRESS_VERBOSE") or os.environ.get("SS_REGRESS_VERBOSE"):
