@@ -542,6 +542,7 @@ server/
   stats.py          SQLite store, brand names, code vault, metrics, dashboard
   adscript.py       phrase rules that find reads when the model is not installed
   adphrases.py      the wordings those rules use: English, Hindi and four more languages
+  admatch.py        looks those rules up quickly in a long transcript
   intel.py          ad analysis: metrics at job end, model only when idle
   testset.md        test videos, expectations, human verdicts, speed table
   testset.json      the same expectations for scripts/regress.py

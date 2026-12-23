@@ -5,11 +5,13 @@ A wrong skip is worse than a missed ad, so an opener alone is only labeled: a sk
 explicit return to the show.
 """
 import difflib
+import functools
 import re
 
+import admatch
 import adphrases
 
-SCRIPT_VERSION = 3
+SCRIPT_VERSION = 4
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show
@@ -23,6 +25,18 @@ NAMED_IN_OPENER_S = 15.0    # a sponsor called "Boot.dev" is being named here, n
 SENTENCE_MAX_S = 9.0
 BACK_GAP_S = 40.0
 BACK_MAX_S = 110.0
+NAME_FIRST = re.compile(r"(?:is|are|who|who'?s|they|they'?re|ने)(?!\S)", re.I)   # openers that follow the sponsor's name
+# An opener that says it is one begins its read: what came before is the show, even if it already used the product.
+SIGNPOST = re.compile(r"\b(?:okay|ok|alright|all right|anyway|quick(?:ly)?|before|speaking of|by the way|one (?:more|last) thing|"
+                      r"(?:want|need|have|like|let me) (?:to )?(?:tell|talk|mention|thank))\b|वैसे|पहले|एक मिनट", re.I)
+PRAISE = re.compile(r"\b(?:fan of|love|loves|recommend|favou?rite|obsessed with|rely on|swear by)\b(?: \S+){0,3} ?$", re.I)
+EXPLAIN = re.compile(r"^\S*(?: \S+){0,2}? (?:is an?|is the|makes?|lets?|helps?|gives?|offers?|connects?|fix(?:es)?|fixed|works|covers?|covered)\b", re.I)
+NAME_SEARCHES = 30          # each reads the whole transcript: a caption file made of openers must not take forever
+TEASE = re.compile(r"\bmore (?:about|on|from) (?:\S+ ){1,4}?(?:later|at the end|in a (?:bit|minute|moment|second)|soon)\b", re.I)
+MAX_EVENTS = 1000           # the busiest real video has a tenth of this: more is not speech, and following it all would take minutes
+MAX_OPENERS = 150
+MAX_READ_WORDS = 4000       # in MAX_READ_S: twice as fast as anyone speaks
+NAME_NEAR_W = 9             # words around an opener in which its sponsor is named
 
 TLD = r"(?:com|org|net|io|co|ai|app|dev|gg|tv|me|deals|shop|store|fm|ly|xyz)"
 THIS = r"(?:this|today'?s|this week'?s|the)"
@@ -76,6 +90,10 @@ OWN = re.compile(
     r"\bask us\b|\bbonus episode\b|\bthese diaries\b|\bthe diary\b|"
     r"(?:मेरे|मेरा|मेरी|हमारा|हमारे|हमारी|अपने|अपनी) (?:\S+ ){0,2}?(?:कोर्स|क्लास|वर्कशॉप|चैनल|बुक|किताब|ऐप|टूर|मर्च)", re.I)
 
+OWNER = re.compile(r"\bmy (?:own |new )?(?:company|business|startup)\b|\b(?:i|we) (?:co-?)?(?:own|founded)\b|\b(?:i|we) started (?:my|our|a|this)\b", re.I)
+# Openers that name a product and never say that anyone paid: the creator's own products are sold in the same words.
+PRODUCT_OPEN = re.compile(r"check out|you can|why i |click the link|let me|next up|up next|and finally|\S+\.(?:com|in|co|store) ", re.I)
+
 SHOW_YOU_RE = re.compile(r"\blet me show you something\b", re.I)
 BREAK_RE = re.compile(r"\b(?:be right back|right after this|(?:quick|short|ad) break|take a break|going to commercial)\b", re.I)
 FORMAL_RE, LOOSE_RE, THANKS_RE = (re.compile(p, re.I) for p in (FORMAL_OPEN, LOOSE_OPEN, THANKS))
@@ -108,6 +126,9 @@ def plain(text):
 
 def letters(text):
     return re.sub(r"[^a-z0-9\u0900-\u0963\u0966-\u097f]", "", plain(text.lower()))
+
+
+HINDI_SMALL = {letters(x) for x in "है हैं हूं हूँ था थे थी तो और को का की के ने में से पर भी ही यह ये वह वो इस उस इन उन आप हम मैं कि जो एक किया अब फिर आपको आपके अपने अपनी हमें मुझे उनको क्योंकि लेकिन प्लस".split()}
 
 
 class Track:
@@ -205,10 +226,19 @@ def domain_name(text):
     return m.group(1) if m else ""
 
 
+@functools.lru_cache(maxsize=20000)
+def sounds(name):
+    """A name as it is heard: captions split and respell one they do not know ("Roamly" as "roam lee")."""
+    name = re.sub(r"ee|ea|ie|ey|y", "i", name.replace("ph", "f").replace("ck", "k").replace("c", "k"))
+    return re.sub(r"(.)\1", r"\1", name)
+
+
 def names_brand(track, w, keys):
     one = letters(track.words[w][2])
     two = one + letters(track.words[w + 1][2]) if w + 1 < len(track.words) else one
     for k in keys:
+        if len(k) >= 6 and sounds(k) in (sounds(one), sounds(two)):
+            return True
         if len(k) >= 4 and (k == one or k == two or one.startswith(k) or
                             (len(one) >= 5 and one[0] == k[0] and difflib.SequenceMatcher(None, one, k).ratio() >= 0.8)):
             return True
@@ -223,45 +253,46 @@ def events(track):
         out.append({"kind": kind, "sub": sub, "w": a, "w_end": b, "t": track.words[a][0], "t_end": track.words[b][1], "text": m.group(0).strip()})
 
     text = track.text
+    scan = admatch.Scan(text)
 
     def real(m):
         return not (NOT_AN_AD.search(text[max(0, m.start() - 45):m.start()]) or DENIED_AFTER.search(text[m.end():m.end() + 32])
                     or OPEN_TO_EVERYONE.match(text[m.end():m.end() + 30]))
     for name, rx in (("formal", FORMAL_RE), ("loose", LOOSE_RE)):
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             if real(m):
                 add("open", m, name)
     for rx in OPENERS:
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             if real(m):
                 add("open", m, "loose")
     for rx in [THANKS_RE] + THANKS_MORE:
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             add("thanks", m)
     for rx in OFFERS:
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             said = m.group(0)
             add("offer", m, "code" if CODE_WORD.search(said) else "percent" if PERCENT_WORD.search(said) else "wording")
     for rx in SELLING:
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             add("weak", m)
     for name, rx in OFFER_RE.items():
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             add("offer", m, name)
-    for m in WEAK_RE.finditer(text):
+    for m in scan.finditer(WEAK_RE):
         add("weak", m)
     for rx in [RETURN_RE, SENTENCE_RETURN_RE] + RETURNS:
-        for m in rx.finditer(text):
+        for m in scan.finditer(rx):
             if not WENT_BACK.search(text[max(0, m.start() - 12):m.start()]):
                 add("return", m)
     out.sort(key=lambda e: (e["t"], e["kind"] != "return"))
     return out
 
 
-def read_from(track, evs, start_w, first, formal, brand):
+def read_from(track, evs, start_w, first, formal, brand, names=()):
     """Follow a read from its opener to where it ends. Returns (end word, why, kinds of offer) or None."""
     t0 = track.words[start_w][0]
-    keys = {letters(brand)} if brand else set()
+    keys = ({letters(brand)} if brand else set()) | set(names)
     strong, last, end_w, why, returned = set(), first["t_end"], None, "", False
     todo = [e for e in evs if e["w"] > first["w_end"] and e["t"] - t0 <= MAX_READ_S]
     lead = " ".join(x[2] for x in track.words[max(0, start_w - 80):start_w] if t0 - x[0] <= BREAK_BEFORE_S)
@@ -270,6 +301,12 @@ def read_from(track, evs, start_w, first, formal, brand):
     pitch_w = track.sentence_end(first["w_end"]) + 1 if track.punctuated else first["w_end"] + 4
     selling = bool(keys) and "sponsor" in first["text"].lower() + ("sponsor" if formal else "") and any(names_brand(track, k, keys) for k in range(pitch_w, len(track.words))
                                  if track.words[k][0] - first["t_end"] <= PITCH_STARTS_S)
+    if keys and not selling and not track.punctuated and "sponsor" in first["text"].lower() + ("sponsor" if formal else ""):
+        # Without full stops "brought to you by Acme. Acme is..." has no sentence end to look past: count both.
+        near = range(max(0, first["w"] - NAME_NEAR_W), min(len(track.words), first["w_end"] + NAME_NEAR_W))
+        selling = sum(names_brand(track, k, keys) for k in near) >= 2
+    if selling and TEASE.search(" ".join(x[2] for x in track.words[first["w_end"] + 1:first["w_end"] + 25])):
+        selling = False
 
     def closes(e):
         """Does e end a long read that began selling right after its opener: an offer or thanks beside the brand's name?"""
@@ -368,6 +405,69 @@ def back_to_brand(track, w, keys):
     return first
 
 
+def heard_twice(track, w, step):
+    """Captions without capitals: the one or two words beside an opener (from w, going by step) that are said again near it
+    and nowhere else, as an everyday word would be."""
+    if track.cased:
+        return set()
+    k = w
+    while 0 <= k < len(track.words) and abs(k - w) < 3 and letters(track.words[k][2]) in SKIP_WORDS | HINDI_SMALL:
+        k += step
+    if not 0 <= k < len(track.words) or not 0 <= k + step < len(track.words):
+        return set()
+    one, other = letters(track.words[k][2]), letters(track.words[k + step][2])
+    t, out = track.words[k][0], set()
+    for name in (one, other + one if step < 0 else one + other):
+        if len(name) >= 4 and not {name, one, other} & (SKIP_WORDS | HINDI_SMALL):
+            said = [abs(track.words[j][0] - t) for j in range(len(track.words)) if names_brand(track, j, {name})]
+            if len(said) >= 3 and max(said) <= MAX_READ_S * 2:
+                out.add(name)
+    return out
+
+
+def sponsor_names(track, evs, e, hinted):
+    """What the sponsor of opener e is called: a name from the description said beside it, the name in the next
+    opener of the same breath ("today's sponsor, since this video is brought to you by Acme"), or, without capitals,
+    the words around it that keep coming back."""
+    near = range(max(0, e["w"] - NAME_NEAR_W), min(len(track.words), e["w_end"] + NAME_NEAR_W))
+    names = {h for h in hinted if any(names_brand(track, k, {h}) for k in near)}
+    name_first = bool(NAME_FIRST.match(e["text"]))
+    for f in evs:
+        if f["kind"] == "open" and 0 <= f["w"] - e["w"] <= NAME_NEAR_W:
+            names.add(letters(brand_after(track, f["w_end"] + 1) or spoken_brand(track, f["w_end"] + 1)))
+            if not name_first:
+                names |= heard_twice(track, f["w_end"] + 1, 1)
+    if name_first:
+        names |= heard_twice(track, e["w"] - 1, -1)
+    return {n for n in names if len(n) >= 4}
+
+
+def site_names(track, evs, start_w, end_w):
+    """Capitalized names in a read that its own link spells out: "Acme's" for acmetools.com."""
+    sites = {letters(domain_name(f["text"])) for f in evs if start_w <= f["w"] <= end_w and f["sub"] in ("link", "domain")}
+    said = {letters(re.sub(r"['’]s\b.*$", "s", x[2])) for x in track.words[start_w:end_w + 1] if x[2][:1].isupper()}
+    return {n for n in said if len(n) >= 5 and n not in SKIP_WORDS and any(d.startswith(n) for d in sites)}
+
+
+def lead_in(track, evs, e, keys, floor):
+    """Where a read that says who sponsors it only at opener e began: the first mention in the run that leads there.
+    A name the show had already used before that run is its topic, and a run that never sells is the show using it."""
+    w, keys = e["w"], {k for k in keys if len(k) >= 4}
+    said = track.text[track.at[track.sentence_start(w) if track.punctuated else max(0, w - 14)]:track.at[w]]
+    if not keys or e["sub"] == "formal" or SIGNPOST.search(said):
+        return w
+    first = back_to_brand(track, w, keys)
+    if first == w or first <= floor or any(names_brand(track, k, keys) for k in range(first - 1)):
+        return w
+
+    def sells(k):
+        at = track.at[k]
+        return names_brand(track, k, keys) and (PRAISE.search(track.text[max(0, at - 40):at]) or EXPLAIN.search(track.text[at:at + 60]))
+    if not any(f["kind"] in ("weak", "offer") and first <= f["w"] < w for f in evs) and not any(sells(k) for k in range(first, w)):
+        return w
+    return max(floor, track.sentence_start(first))
+
+
 def new_name(track, w):
     """A capitalized name said at least twice in the lead-up to word w and nowhere else: a read that never says
     "sponsor" still keeps naming its product."""
@@ -395,13 +495,23 @@ def find(lines, terms=(), brands=(), creator=""):
     track = Track(lines)
     if len(track.words) < 20:
         return []
+    if any(b[0] - a[0] < MAX_READ_S for a, b in zip(track.words, track.words[MAX_READ_WORDS:])):
+        return []
     evs, out, done = events(track), [], -1
+    if len(evs) > MAX_EVENTS or sum(e["kind"] == "open" for e in evs) > MAX_OPENERS:
+        return []
     own = letters(creator)
     hinted = {letters(t) for t in terms} | {letters(b) for b in brands}
     # "Seeds", from "Rootstock Seeds", does not lead back to the start of a read in a gardening video: a hint also
     # said in lower case is not followed.
-    lower = {letters(w[2]) for w in track.words if w[2][:1].islower()} if track.punctuated else set()
+    # ... unless that is how its address is spelled out ("acme dot com").
+    address = re.compile(r"\W*(?:\w+ )?(?:dot|com|slash)\b", re.I)
+    lower = {letters(w[2]) for k, w in enumerate(track.words) if w[2][:1].islower() and
+             not address.match(" ".join(x[2] for x in track.words[k + 1:k + 3]))} if track.punctuated else set()
     hinted = {h for h in hinted if len(h) >= 4 and h not in own}
+    # Nor is a discount code: "GARDENJO" sounds like "garden".
+    codes = {letters(m.group(1)) for m in re.finditer(r"\bcode (\S{4,40})", track.text, re.I)} - {letters(b) for b in brands}
+    followed = hinted - lower - codes
 
     def named(brand, a, b):
         """Prefer the description's spelling: captions mishear names."""
@@ -416,21 +526,31 @@ def find(lines, terms=(), brands=(), creator=""):
             return brand
         return domain_name(" ".join(w[2] for w in track.words[a:b + 1])).capitalize()
 
+    sponsors, searches = set(), 0
     for i, e in enumerate(evs):
         if e["kind"] != "open" or e["w"] <= done:
             continue
         start_w = max(done + 1, track.sentence_start(e["w"]))
         formal = e["sub"] == "formal"
         brand = brand_after(track, e["w_end"] + 1) or brand_before(track, e["w"]) or spoken_brand(track, e["w_end"] + 1)
-        got = read_from(track, evs, start_w, e, formal, brand)
+        searches += 1
+        names = sponsor_names(track, evs[i:i + 40], e, followed) if searches <= NAME_SEARCHES else set()
+        got = read_from(track, evs, start_w, e, formal, brand, names)
         quote = " ".join(w[2] for w in track.words[start_w:start_w + 24])
         if got is None:
+            sponsors |= names
             if formal or re.search(r"sponsor", e["text"], re.I) and re.search(r"this|today", e["text"], re.I):
                 end_w = track.sentence_end(e["w_end"])
                 out.append(segment(track, start_w, end_w, named(brand, start_w, end_w), quote, "sponsor named, no offer follows", "show"))
                 done = end_w
             continue
         end_w, why, kinds = got
+        if PRODUCT_OPEN.match(e["text"]):
+            around = " ".join(w[2] for w in track.words[max(0, start_w - 12):end_w + 1])
+            if OWN.search(around) or OWNER.search(around) or own and letters(brand) and (letters(brand) in own or own in letters(brand)):
+                continue
+        if searches <= NAME_SEARCHES:
+            start_w = min(start_w, lead_in(track, evs, e, {letters(brand)} | names | site_names(track, evs, start_w, end_w), done + 1))
         out.append(segment(track, start_w, end_w, named(brand, start_w, end_w), quote,
                            f"opens with {e['text']!r}; {', '.join(sorted(kinds)) or 'no offer'}; {why}", "skip"))
         done = end_w
@@ -454,7 +574,7 @@ def find(lines, terms=(), brands=(), creator=""):
         near = " ".join(w[2] for w in track.words[max(0, a - 60):min(len(track.words), b + 25)])
         domain = letters(next((d for d in (domain_name(g["text"]) for g in group) if d), ""))
         thanked = next((letters(brand_after(track, g["w"] + 1)) for g in group if g["kind"] == "thanks"), "")
-        keys = {k for k in (domain, thanked) if len(k) >= 4 and k not in own and own not in (k,)} | (hinted - lower)
+        keys = {k for k in (domain, thanked) if len(k) >= 4 and k not in own and own not in (k,)} | followed | (sponsors - {own})
         said = letters(near)
         from_description = any(h in said for h in hinted)
         # A pitch that never says "sponsor": the site it sends you to was already being talked up by name.

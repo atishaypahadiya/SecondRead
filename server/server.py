@@ -1723,7 +1723,7 @@ def save_cache(video_id, data):
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp = cache_path(video_id) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write(json.dumps(data, ensure_ascii=False))   # json.dump, or an indent, uses the slow pure-Python encoder
     os.replace(tmp, cache_path(video_id))
 
 
@@ -2322,6 +2322,8 @@ def plan_job(job):
         job["final"].extend(chapter_segs)  # published below, once the plan exists (still before any model call)
     job["final"].extend(rule_segments(job))
     if not model_ready():
+        if chapter_segs:
+            publish(job)   # a chapter skip need not wait for the phrase rules
         job["final"].extend(script_segments(job))
         with jobs_lock:
             job.update(rules_only=True, n_windows=len(wins), n_sent=0, pending=[], units_all=[])
@@ -2765,7 +2767,7 @@ def finish_job(job):
     log_segments(video_id, segments)
     settle_instant(video_id, segments, "re-analyzed: the transcript, the metadata or the versions differ from the stored result")
     job["validated_at"] = time.time()   # made from the captions just now (the cache file is written below)
-    sync_stats(job, segments)  # also sets brand_canonical on each segment
+    seg_ids = record_stats(job, segments)  # also sets brand_canonical on each segment, so it comes before the save
     save_cache(video_id, {"videoId": video_id, "versions": versions(), "hash": job["hash"], "inputs": job.get("inputs"),
                           "lang": job["lang"], "title": job["title"], "meta": job_meta(job), "model": SCRIPT_TAG if job.get("rules_only") else MODEL,
                           "segments": segments, "calls": job["calls"].calls, "transcript": job["lines"]})
@@ -2776,6 +2778,7 @@ def finish_job(job):
         job["segments"] = segments
         job["status"] = "done"
         job["paused"] = False
+        job_settled.notify_all()
     calls = job["calls"]
     if any(x.get("disclosure") for x in segments):
         paid, described = job.get("paid_promotion"), job.get("disclosed")
@@ -2786,6 +2789,12 @@ def finish_job(job):
         f"model calls: {calls.reused} reused / {calls.computed} computed, {job_time:.1f}s wall "
         f"({job['work_s']:.1f}s working), first skip at {'%.1fs' % job['ttfs'] if job['ttfs'] is not None else '-'}, cached")
     append_result(job, segments, job_time, calls, job["ttfs"])
+    # After "done": the topic-fit embedding can take seconds while Ollama loads its model. Without the main model
+    # nothing competes for Ollama, so it does not hold up the next video either.
+    if job.get("rules_only"):
+        threading.Thread(target=measure_ads, args=(job, segments, seg_ids), daemon=True).start()
+    else:
+        measure_ads(job, segments, seg_ids)
     with work_available:
         work_available.notify()  # wake the worker for idle-time tier-2 analysis
 
@@ -2797,18 +2806,34 @@ def job_meta(job):
             "description": job.get("description", ""), "client": job.get("client"), "capture": job.get("capture")}
 
 
-def sync_stats(job, segments):
-    """Record the video, its segments (canonical brands), codes and tier-1 ad metrics. Idempotent: segment ids are
-    stable, so it also runs for cache hits and when a later request brings metadata the first one lacked."""
+def record_stats(job, segments):
+    """Record the video, its segments (canonical brands) and codes. Returns the segment ids, None if it failed."""
     video_id = job["video_id"]
     try:
         seg_ids = stats.record_video(job, segments, versions())
         n_codes = stats.record_codes(job, segments)
         if n_codes:
             log(f"[{video_id}] codes: {n_codes} new code/link/offer row(s) in the vault")
-        intel.compute_tier1(job, segments, seg_ids, job.get("terms", []))
+        return seg_ids
     except Exception as e:  # noqa: BLE001 - stats must never break analysis
         log(f"[{video_id}] stats/intel: failed: {e!r}")
+        return None
+
+
+def measure_ads(job, segments, seg_ids):
+    """Tier-1 ad metrics for segments record_stats has stored."""
+    if seg_ids is None:
+        return
+    try:
+        intel.compute_tier1(job, segments, seg_ids, job.get("terms", []))
+    except Exception as e:  # noqa: BLE001 - stats must never break analysis
+        log(f"[{job['video_id']}] stats/intel: failed: {e!r}")
+
+
+def sync_stats(job, segments):
+    """Both of the above. Idempotent: segment ids are stable, so it also runs for cache hits and when a later request
+    brings metadata the first one lacked."""
+    measure_ads(job, segments, record_stats(job, segments))
 
 
 META_FIELDS = ("creator", "channel_id", "kind", "duration", "heat", "client")
@@ -2837,9 +2862,21 @@ def fail_job(job, e):
         job["status"] = "error"
         job["error"] = err
         job["paused"] = False
+        job_settled.notify_all()
 
 
 work_available = threading.Condition(jobs_lock)
+job_settled = threading.Condition(jobs_lock)   # its own condition: work_available.notify() wakes one waiter, which must be the worker
+RULES_WAIT_S = 2.5   # longer than the rules take on a 3 h video, well under PAUSE_AFTER_S
+
+
+def await_rules(job):
+    """Without the model a job takes about a second: hold its POST that long, so the answer carries the result instead
+    of the extension finding it at its next poll. Past RULES_WAIT_S the client polls as usual."""
+    if model_ready():
+        return
+    with job_settled:   # released while waiting
+        job_settled.wait_for(lambda: job["status"] in ("done", "error"), RULES_WAIT_S)
 
 
 def pick_job():
@@ -3045,6 +3082,7 @@ def start_or_get_job(video_id, lang, lines, title="", meta=None, alines=None, al
     meta = meta or {}
     lang = plausible_lang(video_id, lang, lines)
     thash = transcript_hash(lines)
+    model_ready()   # refreshed here, because cache_valid asks for it under the lock and an Ollama that hangs takes 2 s to say no
     paid = meta.get("paid_promotion")
     inputs = inputs_digest(thash, title, description, paid, alines, lines)
     hints = extract_hints(description)
@@ -3339,6 +3377,7 @@ class Handler(BaseHTTPRequestHandler):
         alang = str(data.get("analysisLang") or "en")[:12]
         log_meta(vid, title, description, meta, position, extract_hints(description))
         job = start_or_get_job(vid, lang, lines, title, meta, alines, alang, position, description)
+        await_rules(job)
         with jobs_lock:
             return self.send_json(200, public_job(job))
 

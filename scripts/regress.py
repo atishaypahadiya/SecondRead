@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +37,7 @@ sys.path.insert(0, os.path.join(ROOT, "server"))
 
 import server  # noqa: E402
 import stats  # noqa: E402
+import admatch
 import adscript
 import intel  # noqa: E402
 
@@ -530,10 +532,62 @@ def unit_checks():
                                (32, "तो चलिए वापस आते हैं वीडियो पर।"), (40, "पहला पुल नदी के ऊपर बना था।"))], ["skip"])
     eq("rules: a Hindi denial is not a read",
        found(*hindi, (16, "यह वीडियो स्पॉन्सर्ड नहीं है।"), (24, "लिंक डिस्क्रिप्शन में है।"), (32, "पहला पुल नदी के ऊपर बना था।")), [])
+    eq("rules: a trip made possible by today's sponsor, two sponsors to thank, and a quick thank you before we go on all open a read",
+       [[a for a, _, _ in found(*talk, (16, x), (20, "Lumen makes lamps that last."), *offer, *more)] for x in
+        ("Oh, and this trip was made possible by today's sponsor, Lumen.", "But first, we've got two sponsors to thank for this one.",
+         "Before we go on, a quick thank you to Lumen.")], [["skip"]] * 3)
+    eq("rules: a product recommended by name is a read when a discount follows, and advice when none does",
+       [[a for a, _, _ in found(*talk, (16, "That's why I highly recommend Lumen."), (22, "Lumen makes lamps that last."), (28, x), *more)] for x in
+        ("Check the description for a link that automatically applies a 40% discount.", "The link is in the description.")], [["skip"], []])
+    eq("rules: the one tool shown is a read when a personal link gets you something, and a tutorial when none does",
+       [[a for a, _, _ in found(*talk, (16, "Let me show you the one tool I would download first."), (22, "It is called Lumen and it draws the arches."), (28, x), *more)] for x in
+        ("If you go to lumen.app slash bridges you get sixty days completely free.", "You can use code blocks to turn the grid off, the link is in the description.")], [["skip"], []])
+    eq("rules: the next name on a list is a read only when a personal link and a discount follow",
+       [[a for a, _, _ in found(*talk, (16, "Next up, Lumen."), (20, "Their lamps last for years."), (26, x), *more)] for x in
+        ("Visit lumen dot com slash bridges for up to twenty percent off.", "The link is in the description.")], [["skip"], []])
+    eq("rules: 'you can do the same with' a product opens a read when a code to scan follows",
+       [[a for a, _, _ in found(*talk, (16, "You can do the same thing with Lumen."), (22, x), *more)] for x in
+        ("Scan this code or click the link in the description.", "Take your time and mix the mortar well.")], [["skip"], []])
+    eq("rules: 'so thanks to them' for the part where the product is in use is not a read of its own",
+       [a for a, _, _ in found(*talk, (16, "I am drawing this in Lumen, and they're sponsoring this part of the video, so thanks to them."),
+                               (24, "First I trace the arch from the old photo."), *more) if a == "skip"], [])
+    eq("rules: a product the creator says is their own is never skipped, and the same words about someone else's are",
+       [[a for a, _, _ in found(*talk, (16, x), *more, creator="Dana Maps") if a == "skip"] for x in
+        ("Check out Lumen and use code BRIDGE for 20% off, it's my clothing brand.", "I started my own company. Check out Lumen and use code BRIDGE for 20% off.",
+         "If you like the maps, check out Dana Maps and use code BRIDGE for 20% off.", "That's why I recommend Lumen, my app. Get 20% off at lumen.com/bridges.",
+         "Check out Lumen and use code BRIDGE for 20% off.")], [[], [], [], [], ["skip"]])
+    eq("rules: a discount code that looks like an everyday word does not lead back into the show",
+       found((0, "This is what I do in the garden before the frost."), (8, "Birds love the garden in winter, so I leave the seed heads."),
+             (16, "The garden beds get two inches of compost."), (24, "All my bulbs came from Lumen."), (30, "Lumen packs them in paper bags."),
+             (36, "Use code GARDENJO for 20% off at lumen.com."), *more, terms=("Lumen", "GARDENJO", "lumen.com"), brands=("Lumen",)), [("skip", 24, 42)])
+    eq("rules: a read that names its product before it names the sponsor starts at the product",
+       found(*talk, (16, "I am a big fan of Lumen, and it lights my desk."), (22, "Lumen makes lamps that last for ten years."),
+             (28, "And Lumen is sponsoring this video."), (34, "Go to lumen.com/bridges and use code BRIDGE for 20% off."), *more), [("skip", 16, 40)])
+    eq("rules: what the show said about a product it already used before its sponsor line is not skipped",
+       found((0, "Lumen is the lamp we test today."), *[(8 + 8 * k, "The beam from the Lumen reaches the far wall.") for k in range(3)],
+             (32, "Okay, quick thing, Lumen is sponsoring this video."), (38, "Go to lumen.com/bridges and use code BRIDGE for 20% off."), *more), [("skip", 32, 44)])
+    odd = " ".join(["Uſe the promo CODE, uSe My Code BRIDGE", "sponſored by Lumen", "this video is sponsored by Lumen.", "कोड डाल के मिल जाएगा", "now, back to the show",
+                    "lumen.com/bridges", "२० percent off", "free\u00a0trial", "links in the description", "thanks to Lumen for sponsoring", "today's sponsor is Lumen"] * 3)
+    rules = [adscript.FORMAL_RE, adscript.LOOSE_RE, adscript.THANKS_RE, adscript.WEAK_RE, adscript.RETURN_RE, adscript.SENTENCE_RETURN_RE, *adscript.OFFER_RE.values(),
+             *adscript.OPENERS, *adscript.OFFERS, *adscript.THANKS_MORE, *adscript.SELLING, *adscript.RETURNS]
+    texts = [odd, odd.upper(), odd.lower()]
+    eq("rules: the fast lookup finds exactly what searching the whole text finds, for every rule",
+       [rx.pattern[:60] for rx in rules for x in texts if [m.span() for m in admatch.Scan(x).finditer(rx)] != [m.span() for m in rx.finditer(x)]], [])
+    eq("rules: the creator's own things mentioned next to somebody else's ad do not stop its skip",
+       [[a for a, _, _ in found(*talk, (10, "This is where I started with bridges, and the long cut is on our Patreon, where you can watch every one of the old arches go up stone by stone."),
+                                (16, "Check out Lumen and use code BRIDGE for 20% off."), (24, "There is also my free newsletter."), *more) if a == "skip"]], [["skip"]])
+    t0 = time.time()
+    for x in ("this video is sponsored by Lumen. " * 10000, "check out Lumen and use code a " * 8000, "today's sponsor " * 30000):
+        words = x.split()[:60000]
+        for lines in ([{"start": 0.0, "end": 60.0, "text": " ".join(words)}],
+                      [{"start": k * 0.05, "end": k * 0.05 + 5, "text": " ".join(words[k:k + 10])} for k in range(0, len(words), 10)]):
+            adscript.find(server.clean_lines(lines), ("Lumen",), ("Lumen",))
+    eq("rules: captions made of nothing but ads, or faster than anyone speaks, do not hold the server up", time.time() - t0 < 30, True)
     # hostile captions: these three repeats took exponential time in one pattern each
     t0 = time.time()
     for unit in ("10% " + "tak ka " * 4000, "10% " + "तक का " * 4000, "दस परसेंट " + "तक का " * 4000, "now, " * 4000, "अब " * 4000,
                  "9" * 20000, "a-" * 10000, "slash " * 4000,
+                 "let me show you the tool " * 800, "next up, Lumen. " * 1200, "that's why i use Lumen " * 900, "use code a " * 2000,
                  "we talk about bridges for a while and this video is sponsored by " + "a-" * 40000 + "a. use code bridge for 20% off"):
         adscript.find(server.clean_lines([{"start": 0.0, "end": 60.0, "text": unit}]))
     eq("rules: repeated or endless caption text is read in linear time", time.time() - t0 < 20, True)
@@ -771,6 +825,33 @@ def unit_checks():
         server.covered({"start": 120.0, "end": 340.0}, found), server.covered({"start": 400.0, "end": 420.0}, found),
         server.covered({"start": 212.0, "end": 390.0}, holed)],
        [False, True, True, False, False])
+    # ---- without the model, POST waits for the result: not past its limit, never with the lock held, not at all with the model
+    keep_ready, keep_wait = server.model_ready, server.RULES_WAIT_S
+    waited, lock_free = [], []
+
+    def wait_for(status, ready, limit, finish=False):
+        server.model_ready, server.RULES_WAIT_S = (lambda: ready), limit
+        job = {"status": status}
+
+        def settle():
+            with server.jobs_lock:
+                lock_free.append(True)
+                job["status"] = "done"
+                server.job_settled.notify_all()
+        timer = threading.Timer(0.05, settle)
+        if finish:
+            timer.start()
+        t0 = time.time()
+        server.await_rules(job)
+        waited.append(time.time() - t0)
+        timer.cancel()
+    wait_for("queued", True, 5.0)
+    wait_for("done", False, 5.0)
+    wait_for("queued", False, 5.0, finish=True)
+    wait_for("queued", False, 0.1)
+    server.model_ready, server.RULES_WAIT_S = keep_ready, keep_wait
+    eq("rules-only POST: answers when the job is done or at the limit, leaves the lock free, and never waits for the model",
+       (waited[0] < 1, waited[1] < 1, 0.04 < waited[2] < 4, 0.09 < waited[3] < 4, lock_free), (True, True, True, True, [True]))
     return out
 
 

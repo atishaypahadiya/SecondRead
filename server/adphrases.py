@@ -8,6 +8,11 @@ Devanagari is matched without nukta dots (adscript.plain), because captions mix 
 Captions are untrusted text: every repeated group is bounded, so that no line can make a match take exponential time.
 """
 
+# Where a read is sent off: a personal link or code, and what it gets you. Some openers below are ordinary talk unless this follows.
+SEND_OFF = (r"\b(?:(?:go to|head (?:over )?to|visit|at)\b[^?!]{0,60}?(?:\bslash \w|\.[a-z]{2,8}/\w)|(?:use|with|enter) (?:my |the |our )?code (?!(?:to|that|below|above|here|blocks?|is|in|from|for|and|like)\b)\w)"
+            r"[^?!]{0,60}?(?:\b(?:percent|dollars|bucks|half|\d{1,3}) off\b|% off\b|\bfree\b)")
+NO_SPONSOR_YET = r"(?:(?!sponsor|brought to you)[^\n])"
+
 OPENERS = [
     r"(?<![\u0900-\u0963\w])ने (?:इस|आज(?: के| की)?(?: इस)?|हमारे|हमारी) (?:\S+ ){0,2}?(?:व[िी]ड[िी]य[ोॉ]|[एऐ]प[िी]सो?ड|प[ॉोा]ड्?कास्ट|व्ल[ॉोा]ग|शो) को स्प[ॉोौा]?(?:[ंँ]|न्?)सॉ?र किया",
     r"(?<![\u0900-\u0963\w])(?:इस|आज(?: के| की)?(?: इस)?|हमारे|हमारी) (?:\S+ ){0,2}?(?:व[िी]ड[िी]य[ोॉ]|[एऐ]प[िी]सो?ड|प[ॉोा]ड्?कास्ट|व्ल[ॉोा]ग|शो) (?:को|के|का|की) स्प[ॉोौा]?(?:[ंँ]|न्?)सॉ?र(?:्ड)? (?:किया|कर रहे|कर रहा|कर रही)",
@@ -79,6 +84,16 @@ OPENERS = [
     r"\b(?:este|esse|o) (?:v[ií]deo|epis[oó]dio|programa|podcast|live)(?: de hoje)? (?:é|e|foi|est[áa] sendo|tem) (?:\w+ )?(?:patrocinado|apresentado|oferecido|patroc[ií]nio) (?:por|pel[oa]s?|d[aeo])\b",
     r"\b(?:o|a|nosso|nossa|os) (?:patrocinador|parceir)[a-z]* (?:d[eo] |desse |deste |do )(?:hoje|(?:v[ií]deo|epis[oó]dio|programa|podcast|live))\b",
     r"\b(?:este|esse|nesse|neste) (?:v[ií]deo|epis[oó]dio|programa|podcast|live) (?:\w+ ){0,4}?(?:em )?parceria com\b",
+    r"\b(?:we|i)(?:'ve| have) (?:got )?(?:\w+ ){0,2}sponsors? to thank\b",
+    r"\b(?:this|our|the whole) (?:trip|journey|adventure|hike|flight|stay|race|build|project|experiment|challenge) (?:is|was|has been) (?:also |kindly |partly )?(?:sponsored|supported|brought to you|made possible) by (?:today'?s|our|my|the) (?:\w+ )?sponsors?\b",
+    r"\bcheck out(?! (?:my|our|this|these|those)\b)(?![^.?!]{0,60}\b(?:merch|store|shop|patreon|course|membership|tour|tickets?)\b)(?= (?:[\w.'&-]+ ){1,4}and (?:use|enter) (?:my |the |our )?(?:promo |discount |coupon )?code\b)",
+    r"\byou can (?:also )?do the (?:exact )?same(?: thing)? with(?= (?-i:[A-Z])[\w'-]{2,20}[^\n]{0,200}?\b(?:scan (?:this|the|my)\b[^\n]{0,20}\bcode|use (?:my |the )?code|free trial)\b)",
+    r"\bwhy i (?:highly |strongly |always )?(?:recommend|use)(?= (?-i:[A-Z])[\w.'-]{2,20}" + NO_SPONSOR_YET + r"{0,450}?\b(?:\d{1,3} ?%|percent) (?:off|discount)\b)",
+    r"\bclick the link in (?:our|my|the) (?:description|show notes|bio)(?= (?:to|and) try (?!my\b|our\b)(?:[\w.'-]+ ){1,3}?(?:for )?free\b)",
+    r"\blet me (?:show you|tell you about) (?:the|this) (?:one )?(?:\w+ ){0,2}?(?:tool|app|website|site|service|platform|software)\b(?=" + NO_SPONSOR_YET + r"{0,900}?" + SEND_OFF + r")",
+    r"\b(?:before that|before we [\w ]{1,20}|but first|and first),? (?:a )?(?:quick|big|huge) (?:thank you|thanks|shout ?out) to (?!(?:my|our|all|the|everyone|everybody|you|those)\b)",
+    r"\b(?:next up|up next|and finally),?(?= (?-i:[A-Z])[\w'-]{2,20}[.,]" + NO_SPONSOR_YET + r"{0,450}?" + SEND_OFF + r")",
+    r"\b[a-z][\w-]{1,30}\.(?:com|in|co|store) (?:पे|पर) (?:जाके|जाकर)(?= कोड (?:डाल|लगा))",
 ]
 
 OFFERS = [
@@ -214,6 +229,9 @@ OFFERS = [
     r"\b(?:message|msg|text|standard)(?: and| &)? (?:data )?rates (?:may )?apply\b",
     r"\boffer (?:is )?(?:only )?(?:valid|good|available)\b|\b(?:valid|good) (?:through|until|only for) (?:new|first|the end|january|february|march|april|may|june|july|august|september|october|november|december)\b",
     r"\bqualifying (?:\S+ ){0,2}(?:purchase|plan|subscription|order|deposit|trade[- ]in|bet|wager|line)s?\b",
+    r"\benter (?:now |today )?to win (?:an? |the |up to )?(?:\$ ?\d|\w+ (?:thousand|hundred|million) (?:dollars|bucks))",
+    r"\blaunched (?:a|their) (?:brand )?new (?:\w+ )?(?:range|collection|line) called\b|लॉन्च्?ड अ न्यू (?:\S+ )?(?:रेंज|कलेक्शन) कॉल्ड",
+    r"(?<![\u0900-\u0963\w])कोड (?:डाल|लगा)(?:\S{0,3})(?: (?:के|कर))? (?:\S+ ){0,3}?(?:मिल|पाओ|पाइए)",
 ]
 
 THANKS = [
@@ -224,7 +242,6 @@ THANKS = [
     r"(?<!\S)(?:थैंक\s*यू|थैंक्स|थैंक्यू)\s+(?:सो\s+मच\s+|टू\s+){0,6}(?:\S+\s+){0,5}?फॉर\s+(?:स्प[ॉोौाॅ]*(?:ं|न्?|ँ)स[ेॅ]?रिंग|सपोर्टिंग\s+(?:दिस|द|आवर|अवर))",
     r"स्प[ॉोौाॅ]*(?:ं|न्?|ँ)स[ेॅ]?र\s+करने\s+(?:के\s+लिए|के\s+लिये)\s+(?:\S+\s+){0,6}?(?:धन्यवाद|शुक्रिया|थैंक\s*यू|थैंक्\s*यू|थैंक्स|थैंक्यू)|(?:धन्यवाद|शुक्रिया|थैंक\s*यू|थैंक्\s*यू|थैंक्स|थैंक्यू)\s+(?:\S+\s+){0,8}?स्प[ॉोौाॅ]*(?:ं|न्?|ँ)स[ेॅ]?र\s+करने\s+(?:के\s+लिए|के\s+लिये)",
     r"\bsponsor\s+kar(?:ne|ney)\s+ke?\s*(?:liye|lie)\s+(?:\S+\s+){0,6}?(?:dhanyava+d|shukriya|thank(?:s|\s+you))\b",
-    r"\bsponsor\w* [^.?!]{0,40},? so (?:thanks|thank you) to them\b",
     r"(?<![\wऀ-ॿ])स्प[ॉोौाॊ]?(?:न्|न|ं|ँ)[सज][ेॉ]?र करने के लिए (?:\S+ ){0,6}?(?:शुक्रिया|धन्यवाद|थैंक ?यू|थैंक्स|आभार|थैंकफुल)",
     r"(?<![\wऀ-ॿ])(?:शुक्रिया|धन्यवाद|थैंक ?यू|थैंक्स|आभार) (?:\S+ ){0,8}?स्प[ॉोौाॊ]?(?:न्|न|ं|ँ)[सज][ेॉ]?र करने",
     r"(?<![\wऀ-ॿ])(?:थैंक ?यू|थैंक्स) (?:\S+ ){0,8}?फॉर स्प[ॉोौाॊ]?(?:न्|न|ं|ँ)[सज][ेॉ]?रिंग",
