@@ -233,6 +233,7 @@
   // Stage 3: server relay. POST once, then poll every 2s until done/error.
   const POLL_MS = 2000;
 
+  const CUT_OFF = 'extension was reloaded';
   function send(msg) {
     return new Promise((resolve) => {
       try {
@@ -240,7 +241,12 @@
           if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
           else resolve(res || { ok: false, error: 'no response' });
         });
-      } catch (e) { resolve({ ok: false, error: String(e) }); }
+      } catch (e) {
+        // Reloading the extension cuts off the copy already running in open tabs: it throws "context invalidated",
+        // or chrome.runtime is gone. Opening another video does not replace it, only loading the page again does.
+        const cutOff = !chrome.runtime || /context invalidated/i.test(String(e));
+        resolve({ ok: false, error: cutOff ? CUT_OFF : String(e) });
+      }
     });
   }
 
@@ -384,6 +390,7 @@
   }
   function serverErrorBadge(error) {
     if (error === 'server offline') setBadge('server offline', 'off');
+    else if (error === CUT_OFF) setBadge('refresh this tab', 'off', CUT_OFF);
     else setBadge('analysis failed', 'error', String(error || ''));
   }
 
