@@ -7,7 +7,9 @@ explicit return to the show.
 import difflib
 import re
 
-SCRIPT_VERSION = 1
+import adphrases
+
+SCRIPT_VERSION = 2
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show
@@ -15,6 +17,7 @@ SAME_READ_S = 75.0          # ... unless the same brand's link comes up again, o
 GAP_BEFORE_OFFER_S = 80.0   # a scripted read can run over a minute before its first link or code
 GAP_AFTER_OFFER_S = 26.0    # links and codes are repeated within seconds; a longer silence means the read is over
 RETURN_AFTER_OFFER_S = 25.0
+RETURN_SOON_S = 12.0
 BREAK_BEFORE_S = 25.0
 NAMED_IN_OPENER_S = 15.0    # a sponsor called "Boot.dev" is being named here, not offered
 SENTENCE_MAX_S = 9.0
@@ -35,15 +38,18 @@ FORMAL_OPEN = (
 LOOSE_OPEN = (
     rf"\b(?:today'?s|this (?:video|episode|week|month)'?s) (?:\w+ ){{0,2}}sponsors?\b|\bsponsors? (?:for|of) (?:this|today'?s)\b|"
     r"\bour (?:\w+ )?sponsors?\b|\bwho (?:is|are) (?:the|our|today'?s) sponsors?\b|\bwho (?:kindly )?sponsored (?:this|today'?s)\b|"
-    r"\b(?:partnered|teamed|partnering|teaming) (?:up )?with\b|"
-    r"\b(?:is|are|who'?s) (?:\w+ )?(?:sponsoring|supporting) (?:this|today'?s)\b|\bsponsor number \w+ is\b|\b(?:first|second|third|next|other) sponsor (?:is|today)\b|"
+    r"\b(?:i|we|i'?ve|we'?ve|i'?m|we'?re)(?: \w+){0,2} (?:partnered|teamed|partnering|teaming) (?:up )?with\b|\bwanted to partner with\b|"
+    r""
+    r"\b(?:is|are|who'?s) (?:\w+ )?(?:sponsoring|supporting) (?:this|today'?s)\b|\bsponsor number \w+ is\b|\b(?:my|our) (?:first|second|third|next|other|last|final) sponsor\b|\bsponsors to thank\b|\b(?:first|second|third|next|other) sponsor (?:is|today)\b|"
     r"\b(?:quick|short) word about\b|\bsponsored by\b|\bbrought to you by\b")
-THANKS = r"\b(?:thanks?|thank you)(?: so much| again| very much)?(?: to)? (?:[\w.'&-]+ ){1,5}?for (?:sponsoring|supporting (?:this|the|our)|partnering)\b"
+THANKS = r"\b(?:thanks?|thank you)(?: so much| again| very much)?(?! (?:to )?(?:all |everyone|everybody|you\b|(?:my|our|the) (?:\w+ )?(?:patrons?|members?|viewers|subscribers|listeners|supporters)))(?: to)? (?:[\w.'&-]+ ){1,5}?for (?:sponsoring|supporting (?:this|the|our)|partnering)\b"
 NOT_AN_AD = re.compile(
-    r"\b(?:not|n't|never|no|without|sometimes|aren'?t|isn'?t|did they|used to|state)\b[^.?!]{0,28}$|\b(?:got|get|getting|gets) (?:\w+ )?$", re.I)
+    r"\b(?:not|n't|never|no|without|sometimes|aren'?t|isn'?t|did they|used to|state|study|studies|research|paper|report|campaign|museum|event|team|tournament|mission|visa|trips?|were|been)\b[^.?!]{0,28}$|\b(?:got|get|getting|gets) (?:\w+ )?$", re.I)
 
 OFFER = {
-    "link": rf"\b[\w-]+ ?\. ?{TLD} ?(?:/|slash) ?\w+|\bdot {TLD} (?:/|slash) \w+|\b\w+ slash \w+",
+    "link": rf"\b[\w-]+ ?\. ?{TLD} ?(?:/|slash) ?\w+|\bdot {TLD} (?:/|slash) \w+|"
+            r"\b\w+(?:com|org|net|io|app) (?:forward )?slash \w+|\b\w+ (?:com|org|net|io|co|app|ai|so|dev|gg|tv|me) ?(?:/|(?:forward )?slash) ?\w+|"
+            r"\b[\w-]{2,}\.[a-z]{2,8}/\w+",
     "code": r"\b(?:use|using|with|enter) (?:the |my |our |promo |discount |checkout |that )*code\b(?! (?:like|to|that|in|is|and|for|or|which|it)\b)|\bpromo ?code\b|\bcode [A-Z][A-Z0-9]{3,}\b|\bcheckout code\b",
     "percent": r"\b\d+ ?(?:%|percent) (?:off|discount)\b|\b\w+ ?(?:%|percent) off\b|\bhalf off\b|\$ ?\d+ off\b|\b\w+ dollars off\b|\b(?:big|exclusive|special) (?:\d+% )?discount\b",
     "trial": r"\bfree trial\b|\bfree (?:[\w-]+ ){0,3}for (?:a|one|life|your first)\b|\b(?:days?|months?|weeks?) (?:of )?(?:[\w ]{0,14})?free\b|\bfree for (?:\d+|\w+ (?:days?|weeks?|months?))|\b\$1 per month\b|\bmoney.?back guarantee\b|\bno credit card\b|\bget started (?:building )?(?:for )?free\b|\btry it (?:totally |right now |now )?(?:for )?free\b",
@@ -52,7 +58,7 @@ OFFER = {
     "terms": r"\brules and restrictions\b|\bterms (?:and conditions )?(?:may )?apply\b|\bsee (?:the )?website for (?:more )?details\b|\bwhile supplies last\b",
     "domain": rf"\b(?!your\b|dot\b|their\b)[\w-]{{3,}}\.{TLD}\b",
 }
-WEAK = r"\b(?:head (?:over )?to|sign up|learn more at|get started|check (?:them|it) out|download the|go to)\b"
+WEAK = r"\b\w+ slash \w+|\b(?:head (?:over )?to|sign up|learn more at|get started|check (?:them|it) out|download the|go to)\b"
 
 RETURN = (
     r"\b(?:now,? |and now,? |okay,? |alright,? |all right,? |anyways?,? |so,? |and with that,? |with that,? |but )*"
@@ -67,11 +73,19 @@ SENTENCE_RETURN = r"(?:(?<=[.!?] )|(?<=[.!?]))(?:and |now |okay |anyway |so )?[B
 OWN = re.compile(
     r"\bpatreon\b|\bmemberships?\b|\bbecome a member\b|\bbeing a member\b|\bmerch\b|\bnewsletter\b|\bour (?:other )?(?:platform|website|store|shop|app|course|channel|clothing)\b|"
     r"\bmy (?:\w+ ){0,3}(?:app|course|book|store|shop|brand|newsletter|diary|diaries|album|podcast|channel)\b|\bad.free (?:videos?|episodes?)\b|"
-    r"\bask us\b|\bbonus episode\b|\bthese diaries\b|\bthe diary\b", re.I)
+    r"\bask us\b|\bbonus episode\b|\bthese diaries\b|\bthe diary\b|"
+    r"(?:मेरे|मेरा|मेरी|हमारा|हमारे|हमारी|अपने|अपनी) (?:\S+ ){0,2}?(?:कोर्स|क्लास|वर्कशॉप|चैनल|बुक|किताब|ऐप|टूर|मर्च)", re.I)
 
 SHOW_YOU_RE = re.compile(r"\blet me show you something\b", re.I)
 BREAK_RE = re.compile(r"\b(?:be right back|right after this|(?:quick|short|ad) break|take a break|going to commercial)\b", re.I)
 FORMAL_RE, LOOSE_RE, THANKS_RE = (re.compile(p, re.I) for p in (FORMAL_OPEN, LOOSE_OPEN, THANKS))
+OPENERS, OFFERS, THANKS_MORE, SELLING, RETURNS = (
+    [re.compile(p, re.I) for p in x] for x in (adphrases.OPENERS, adphrases.OFFERS, adphrases.THANKS, adphrases.SELLING, adphrases.RETURNS))
+DENIED_AFTER = re.compile(r"^[^.?!।]{0,24}(?:नहीं|नही|\bnahi\b|\bnahin\b)", re.I)
+CODE_WORD = re.compile(r"\bcode\b|कोड|कूपन|cup[oó]m|c[oó]digo", re.I)
+PERCENT_WORD = re.compile(r"\d ?%|percent|परसेंट|पर्सेंट|प्रतिशत|डिस्काउंट", re.I)
+WENT_BACK = re.compile(r"\b(?:go|goes|going|went|gone|come|comes|came|coming|get|gets|got|gave|give you|brought|take|took)\W+$", re.I)
+OPEN_TO_EVERYONE = re.compile(r"\s*(?:you\b|viewers|listeners|people like you|our (?:patrons|members|supporters))", re.I)
 OFFER_RE = {k: re.compile(p, 0 if k == "code" else re.I) for k, p in OFFER.items()}
 OFFER_RE["code"] = re.compile(OFFER["code"].replace(r"\bcode [A-Z]", r"\b(?:[Cc]ode) (?-i:[A-Z])").replace("[A-Z0-9]{3,}", "(?-i:[A-Z0-9]{3,})"), re.I)
 WEAK_RE, RETURN_RE, SENTENCE_RETURN_RE = re.compile(WEAK, re.I), re.compile(RETURN, re.I), re.compile(SENTENCE_RETURN)
@@ -80,11 +94,19 @@ SKIP_WORDS = {"the", "a", "an", "our", "my", "this", "today", "today's", "video"
               "just", "here", "with", "because", "what", "not", "whether", "see", "she's", "he's", "wait", "do", "did", "does"}
 
 
-STOPS = ".?!)]"             # ")" ends a sound note: "(bright music)"
+STOPS = ".?!)]।"             # ")" ends a sound note: "(bright music)"
+
+
+NUKTA = str.maketrans(dict(zip("\u0958\u0959\u095a\u095b\u095c\u095d\u095e\u095f", "कखगजडढफय")) | {"\u093c": None, "’": "'"})
+
+
+def plain(text):
+    """Captions spell dotted Devanagari letters two ways, and often drop the dot: matching ignores it."""
+    return text.translate(NUKTA)
 
 
 def letters(text):
-    return re.sub(r"[^a-z0-9]", "", text.lower())
+    return re.sub(r"[^a-z0-9\u0900-\u0963\u0966-\u097f]", "", plain(text.lower()))
 
 
 class Track:
@@ -101,10 +123,11 @@ class Track:
                 self.words.append((float(w[0]), float(w[1]), text))
                 self.line_of.append(i)
                 self.at.append(pos)
-                parts.append(text)
-                pos += len(text) + 1
-        self.text = " ".join(parts).replace("’", "'")
+                parts.append(plain(text))
+                pos += len(parts[-1]) + 1
+        self.text = " ".join(parts)
         ends = sum(1 for w in self.words if w[2][-1] in STOPS)
+        self.cased = sum(1 for w in self.words if w[2][:1].isupper()) * 40 >= len(self.words)
         self.punctuated = bool(self.words) and ends * 45 >= len(self.words)
 
     def word(self, char):
@@ -163,8 +186,21 @@ def brand_after(track, w):
     return " ".join(got)
 
 
+def spoken_brand(track, w):
+    """Captions without capitals: the word after the opener, if the next minutes keep repeating it."""
+    if track.cased or w >= len(track.words):
+        return ""
+    name = letters(track.words[w][2])
+    if len(name) < 4 or name in SKIP_WORDS:
+        return ""
+    t = track.words[w][0]
+    again = sum(1 for x in track.words[w + 1:w + 700] if x[0] - t <= MAX_READ_S and letters(x[2]) == name)
+    return name if again >= 2 else ""
+
+
 def domain_name(text):
-    m = re.search(rf"\b([\w-]{{3,}}) ?\. ?{TLD}\b", text, re.I)
+    m = (re.search(rf"\b([\w-]{{3,}}) ?\. ?{TLD}\b", text, re.I)
+         or re.search(rf"\b([\w-]{{3,}})(?: dot | |\.)(?:{TLD}|so) ?(?:/|(?:forward )?slash)", text, re.I))
     return m.group(1) if m else ""
 
 
@@ -186,20 +222,37 @@ def events(track):
         out.append({"kind": kind, "sub": sub, "w": a, "w_end": b, "t": track.words[a][0], "t_end": track.words[b][1], "text": m.group(0).strip()})
 
     text = track.text
+
+    def real(m):
+        return not (NOT_AN_AD.search(text[max(0, m.start() - 45):m.start()]) or DENIED_AFTER.search(text[m.end():m.end() + 32])
+                    or OPEN_TO_EVERYONE.match(text[m.end():m.end() + 30]))
     for name, rx in (("formal", FORMAL_RE), ("loose", LOOSE_RE)):
         for m in rx.finditer(text):
-            if not NOT_AN_AD.search(text[max(0, m.start() - 45):m.start()]):
+            if real(m):
                 add("open", m, name)
-    for m in THANKS_RE.finditer(text):
-        add("thanks", m)
+    for rx in OPENERS:
+        for m in rx.finditer(text):
+            if real(m):
+                add("open", m, "loose")
+    for rx in [THANKS_RE] + THANKS_MORE:
+        for m in rx.finditer(text):
+            add("thanks", m)
+    for rx in OFFERS:
+        for m in rx.finditer(text):
+            said = m.group(0)
+            add("offer", m, "code" if CODE_WORD.search(said) else "percent" if PERCENT_WORD.search(said) else "wording")
+    for rx in SELLING:
+        for m in rx.finditer(text):
+            add("weak", m)
     for name, rx in OFFER_RE.items():
         for m in rx.finditer(text):
             add("offer", m, name)
     for m in WEAK_RE.finditer(text):
         add("weak", m)
-    for rx in (RETURN_RE, SENTENCE_RETURN_RE):
+    for rx in [RETURN_RE, SENTENCE_RETURN_RE] + RETURNS:
         for m in rx.finditer(text):
-            add("return", m)
+            if not WENT_BACK.search(text[max(0, m.start() - 12):m.start()]):
+                add("return", m)
     out.sort(key=lambda e: (e["t"], e["kind"] != "return"))
     return out
 
@@ -240,6 +293,8 @@ def read_from(track, evs, start_w, first, formal, brand):
     w = first["w_end"] + 1
     for e in todo + [None]:
         if e is not None and e["kind"] == "weak" and not strong:
+            if e["t"] - last <= GAP_BEFORE_OFFER_S:
+                last = max(last, e["t_end"])   # still selling
             continue
         # Brand mentions keep a read alive between its opener and its first offer.
         stop = e["w"] if e else len(track.words)
@@ -365,7 +420,7 @@ def find(lines, terms=(), brands=(), creator=""):
             continue
         start_w = max(done + 1, track.sentence_start(e["w"]))
         formal = e["sub"] == "formal"
-        brand = brand_after(track, e["w_end"] + 1) or brand_before(track, e["w"])
+        brand = brand_after(track, e["w_end"] + 1) or brand_before(track, e["w"]) or spoken_brand(track, e["w_end"] + 1)
         got = read_from(track, evs, start_w, e, formal, brand)
         quote = " ".join(w[2] for w in track.words[start_w:start_w + 24])
         if got is None:
@@ -391,6 +446,7 @@ def find(lines, terms=(), brands=(), creator=""):
             elif f["kind"] == "return" or f["t"] - group[-1]["t_end"] > GAP_AFTER_OFFER_S:
                 break
         a, b = e["w"], group[-1]["w_end"]
+        returns = any(f["kind"] == "return" and 0 <= f["t"] - group[-1]["t_end"] <= RETURN_SOON_S for f in evs[i + 1:])
         if e["kind"] == "offer" and OWN.search(" ".join(w[2] for w in track.words[max(0, a - 45):a])):
             continue
         kinds = {g["sub"] or "thanks" for g in group}
@@ -400,9 +456,12 @@ def find(lines, terms=(), brands=(), creator=""):
         keys = {k for k in (domain, thanked) if len(k) >= 4 and k not in own and own not in (k,)} | (hinted - lower)
         said = letters(near)
         from_description = any(h in said for h in hinted)
+        # A pitch that never says "sponsor": the site it sends you to was already being talked up by name.
+        site = domain if len(domain) >= 4 and domain not in own and not (own and own in domain) else ""
+        pitched = site and sum(names_brand(track, k, {site}) for k in range(max(0, a - 220), a)) >= 2
         if OWN.search(near) and "thanks" not in kinds:
             continue
-        if not ("thanks" in kinds or from_description and len(kinds) >= 2 or {"code", "percent"} <= kinds and ({"link", "description", "qr"} & kinds)):
+        if not ("thanks" in kinds or (from_description or pitched and {"code", "percent", "trial"} & kinds) and len(kinds) >= 2 or {"code", "percent"} <= kinds and ({"link", "description", "qr"} & kinds or returns)):
             continue
         if not any(k in said for k in keys):
             keys.add(new_name(track, a))
@@ -418,6 +477,11 @@ def find(lines, terms=(), brands=(), creator=""):
             continue
         quote = " ".join(w[2] for w in track.words[a:a + 24])
         seg = segment(track, first, end_w, named("", first, end_w), quote, f"no opener; {', '.join(sorted(kinds))}" + (f"; {got[1]}" if got else ""), "skip")
+        before = next((s for s in out if s["action"] == "skip" and 0 <= seg["start"] - s["end"] < 1.0), None)
+        if before and (letters(before["brand"]) == letters(seg["brand"]) or not seg["brand"]):
+            before.update(end=seg["end"], end_line=seg["end_line"], reason=f"{before['reason']}; goes on: {seg['reason']}"[:500])
+            taken.append((seg["start"], seg["end"]))
+            continue
         out.append(seg)
         taken.append((seg["start"], seg["end"]))
     skips = [s for s in out if s["action"] == "skip"]

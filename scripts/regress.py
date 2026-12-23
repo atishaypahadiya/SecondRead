@@ -516,6 +516,20 @@ def unit_checks():
        found(*talk, (16, "They did not sponsor this and it is not sponsored by Lumen."), (24, "The state sponsored the bridge."), *more), [])
     eq("rules: the creator's own merch and membership are never skipped",
        found(*talk, (16, "Join our Patreon and use code BRIDGE for 20% off our merch."), (24, "The link is in the description."), *more), [])
+    eq("rules: a read that never says sponsor is found by the site it names, talks up and discounts",
+       [a for a, _, _ in found(*talk, (16, "Lumen is the lamp I keep on my desk."), (22, "What I like about Lumen is how warm it is."),
+                               (28, "Get 20% off your first order at lumen.com/bridges."), *more)], ["skip"])
+    eq("rules: a site named with nothing on offer is not a read (33 s of talk about a car maker's web page was skipped)",
+       found(*talk, (16, "Lumen has a page for this. Lumen lists every lamp."), (24, "That's lumen.com/roster. If you go to lumen.com/roster you see them all."), *more), [])
+    eq("rules: news of other companies' partnerships and thanks to patrons are not reads",
+       found(*talk, (16, "They partnered with Lumen on the lights, and the study was sponsored by Lumen."),
+             (24, "Thanks to my patrons for supporting this video, the link is in the description."), *more), [])
+    hindi = [(0, "आज हम पुराने पुलों की बात करेंगे।"), (8, "ये पुल पत्थर के बने थे।")]
+    eq("rules: a Hindi read ends where the video comes back",
+       [a for a, _, _ in found(*hindi, (16, "इस वीडियो को स्पॉन्सर किया है लुमेन ने।"), (24, "मेरा कोड यूज़ करो और 20% का डिस्काउंट पाओ।"),
+                               (32, "तो चलिए वापस आते हैं वीडियो पर।"), (40, "पहला पुल नदी के ऊपर बना था।"))], ["skip"])
+    eq("rules: a Hindi denial is not a read",
+       found(*hindi, (16, "यह वीडियो स्पॉन्सर्ड नहीं है।"), (24, "लिंक डिस्क्रिप्शन में है।"), (32, "पहला पुल नदी के ऊपर बना था।")), [])
     # integrations: where a sponsor's product may be in use, then the keep marker from the line labels
     build = [said_line(0.0, "today we build a bakery site"), said_line(10.0, "i am building it in pagecraft and they are sponsoring this part of the video"),
              said_line(20.0, "first the header with her logo"), said_line(30.0, "then the hours block"), said_line(40.0, "the menu goes in a grid"),
