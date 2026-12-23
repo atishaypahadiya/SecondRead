@@ -263,6 +263,13 @@ def unit_checks():
 
     def eq(name, got, want):
         out.append((got == want, f"{name}" if got == want else f"{name}: got {got!r}, expected {want!r}"))
+    # a description cut at 5000 characters can end in half an emoji; it crashed the request ("server offline")
+    try:
+        cut = server.scrub(json.loads('{"description": "bold \\ud835\\udc00 cut \\ud835"}'))["description"]
+        cut.encode("utf-8")
+    except UnicodeEncodeError as e:
+        cut = repr(e)
+    eq("scrub: half an emoji is replaced, a whole one is kept", cut, "bold \U0001d400 cut \ufffd")
     # transcript cleaning is idempotent, including consecutive speaker markers
     for t in (">> >> So it needed insights.", "expensive, >> especially >> in the US", "[Music] >> [Applause] >> hello"):
         once = server.strip_noise(t)

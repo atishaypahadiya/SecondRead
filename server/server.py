@@ -131,13 +131,17 @@ llm_lock = threading.Lock()  # one LLM call at a time
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x1b]")
 
 
+LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
 def scrub(value, depth=0):
     """Strip control/escape characters from every string in page-supplied JSON (they end up in the
     terminal, results.md and the model prompt); drop non-finite numbers."""
     if depth > 6:
         return None
     if isinstance(value, str):
-        return CONTROL_RE.sub("", value)
+        # U+FFFD, as the browser's TextEncoder does, so the description digests of both sides still agree.
+        return LONE_SURROGATE_RE.sub("\ufffd", CONTROL_RE.sub("", value))
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, list):
