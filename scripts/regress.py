@@ -850,6 +850,10 @@ def unit_checks():
     eq("memory: the sponsor's name, or a sentence of its script, is not enough", admemory.improve(memory, "third", talk_about, []), ({}, []))
     memory.distrust(first, first[1]["start"], first[1]["end"])
     eq("memory: wording reported as a wrong skip is never acted on again", admemory.improve(memory, "second", second, []), ({}, []))
+    old = {"videoId": "oldVideo001", "transcript": first, "title": "Bridges", "meta": {"description": "", "creator": "Jo"}, "segments": [], "model": "qwen3:14b"}
+    opener = video("Old bridges are heavy.", "This video is sponsored by Lumen. " + copy, "All right, welcome back.")
+    eq("memory: a video saved without its ads is read again with today's rules",
+       [len([x for x in server.found_by_rules({**old, "transcript": t}) if x["action"] == "skip"]) for t in (opener, talk_about)], [1, 0])
     # ---- idle: nothing is asked of a model that is not installed (each ad was stored as failed, for good)
     keep_idle = (server._model_ready, server.pick_job, server.intel.pending_analysis, server.intel.run_analysis)
     ran = []

@@ -168,7 +168,12 @@ def finite(x, default=None):
     return f if math.isfinite(f) else default
 
 
+quiet = threading.local()   # quiet.on: this thread replays old videos, and its lines would read like new ones
+
+
 def log(*args):
+    if getattr(quiet, "on", False):
+        return
     print(time.strftime("%H:%M:%S"), *args, flush=True)
 
 
@@ -2409,6 +2414,22 @@ def distrust_reported(entry):
         ad_memory.distrust(lines, entry["segment"]["start"], entry["segment"]["end"])
 
 
+def found_by_rules(cached):
+    """The sponsor skips today's rules find in a video saved before them (or when its analysis failed)."""
+    lines, meta = cached.get("transcript") or [], cached.get("meta") or {}
+    hints = extract_hints(meta.get("description") or "")
+    job = {"video_id": cached["videoId"], "lines": lines, "alines": lines, "title": cached.get("title") or "", "creator": meta.get("creator") or "",
+           "duration": meta.get("duration"), "hints": hints, "terms": hint_terms(hints, meta.get("creator") or ""),
+           "chapter_times": hints["chapter_times"], "paid_promotion": meta.get("paidPromotion"), "final": []}
+    quiet.on = True
+    try:
+        job["final"].extend(chapter_segments(job))
+        job["final"].extend(script_segments(job))
+        return finalize(job, verbose=False)
+    finally:
+        quiet.on = False
+
+
 def load_memory():
     t0 = time.time()
     for entry in load_feedback():
@@ -2420,8 +2441,12 @@ def load_memory():
             continue
         cached = load_cache(video_id)
         try:
-            if cached and not cached.get("partial") and video_id not in ad_memory.videos:
-                remember_ads(video_id, cached.get("transcript") or [], cached.get("segments") or [])
+            if not cached or not cached.get("transcript") or video_id in ad_memory.videos:
+                continue
+            segments = cached.get("segments") or []
+            if cached.get("model") != SCRIPT_TAG and not any(x.get("action") == "skip" and x.get("category") == "sponsor" for x in segments):
+                segments = found_by_rules(cached)
+            remember_ads(video_id, cached["transcript"], segments)
         except (KeyError, TypeError, ValueError) as e:
             log(f"[{video_id}] memory: unreadable result left out ({e!r})")
     log(f"memory: the ads of {len(ad_memory.videos)} videos, read in {time.time() - t0:.1f}s")
