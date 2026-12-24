@@ -825,6 +825,28 @@ def unit_checks():
         server.covered({"start": 120.0, "end": 340.0}, found), server.covered({"start": 400.0, "end": 420.0}, found),
         server.covered({"start": 212.0, "end": 390.0}, holed)],
        [False, True, True, False, False])
+    # ---- description: only the sponsor's own sentence names a brand; staff credits and small print do not
+    eq("hints: ordinary capitalized words around a sponsor are not brands",
+       [server.extract_hints(d)["brands"] for d in (
+           "Brand Partnership Manager: Robin Vale", "Business Inquiries & Partnerships: hello@example.com",
+           "The math behind Harbor Lights. Sponsored by Lumen - Click this link https://lumen.com/x?promo=ABC",
+           "BOY? Dinner?? Ready to be seen? Try Lumen: https://lumen.com/Robin #sponsored",
+           "Sponsored by Lumen. Visit https://lumen.com/robin. For members in the United States, Some plans cost less.",
+           "This episode is brought to you by Lumen Lamps.")],
+       [[], [], ["Lumen"], ["Lumen"], ["Lumen"], ["Lumen", "Lamps"]])
+    # ---- a sponsor that opens and closes a long stretch and stays its subject: labeled whole, still played
+    def section(*between, opener="Before we move on, a quick shout out to the sponsor of this episode, Lumen lamps."):
+        said = [(0, "Today we are looking at how old bridges were built."), (8, "Most of them were made of stone and patience."),
+                (16, opener), *between, (150, "Use code BRIDGE for 10% off Lumen lamps, the link is in the description."), (170, "Back to the bridges.")]
+        lines = server.clean_lines([{"start": t, "end": t + 6.0, "text": x} for t, x in said])
+        return [(x["action"], round(x["start"]), round(x["end"])) for x in adscript.find(lines, brands=("Lumen",)) if x["action"] == "show"]
+    eq("rules: a sponsored section is one label from its opener to its closing offer",
+       section((40, "They made four lamps this year."), (60, "Which lamps would you put in a cave?"), (75, "These lamps are the funny ones."),
+               (100, "Now guess the next one."), (130, "Everybody gets lamps.")), [("show", 16, 150)])
+    eq("rules: a disclosure, then the video, then the read: the video between them is not labeled",
+       [section((40, "The first arch went up in the spring."), (70, "It fell twice."), (100, "Then they tried oak."), opener=x)
+        for x in ("Part of this video is sponsored by Lumen.", "This video is sponsored by Lumen lamps, more about them later.")],
+       [[("show", 16, 22)], [("show", 16, 22)]])
     # ---- the rules' unsure offers: a small model gives a second opinion on each, all at once, and both must agree
     def asked(*said, agree=True):
         lines = server.clean_lines([{"start": t, "end": t + 6.0, "text": x} for t, x in said])

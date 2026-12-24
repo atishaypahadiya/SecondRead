@@ -359,7 +359,7 @@ def window_cues(text, hint_terms, sponsor_only=False):
 
 CODE_RE = re.compile(r"\bcode[:\s]+([A-Z0-9]{3,20})\b")
 DOMAIN_RE = re.compile(r"\b([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,4}\.(?:com|net|org|io|co|deals|gg|ai|app|tv|me|ly|fm|shop|store|xyz|dev|to)(?:/[\w.-]{1,80})?)\b", re.I)
-AD_LINE_RE = re.compile(r"\(ad\)|\bsponsor|\bpartner|#ad\b|\bpaid promotion", re.I)
+AD_LINE_RE = re.compile(r"\(ad\)|\bsponsor|\bbrought to you by\b|\bpartner|#ad\b|\bpaid promotion", re.I)
 NOT_AD_LINE_RE = re.compile(r"\b(?:not|no|non|never|isn'?t|aren'?t|wasn'?t|without)\b[^.!?\n]{0,20}\b(?:sponsor|paid promotion|partner)", re.I)
 # A standing legal disclaimer about sponsors in general ("Viewer's discretion is advised w.r.t. the products/services of
 # the sponsors advertised on our platforms. We do not claim any responsibility..."), pasted under every video of a
@@ -370,16 +370,35 @@ DISCLAIMER_LINE_RE = re.compile(r"\bdiscretion\b|\bdisclaimer\b|\bresponsibilit(
 STRONG_AD_LINE_RE = re.compile(r"\(ad\)|#ad\b|\bsponsored by\b|\bbrought to you by\b|\bin partnership with\b|\btoday'?s sponsor\b", re.I)
 
 
+# Whom to write to about ads ("Brand Partnership Manager: Chloe Mays"): the names in it are staff.
+CONTACT_LINE_RE = re.compile(r"\b(?:partnerships?|sponsorships?|advertising)\b[^:\n]{0,40}\b(?:manager|producer|coordinator|director|lead|head)\b|"
+                             r"\b(?:inquir|enquir)(?:y|ies)\b|[\w.+-]{1,64}@[\w-]{1,63}\.[a-z]{2,}", re.I)
+
+
 def is_ad_line(line):
     """A line that marks a sponsorship: '(ad)', 'sponsored by', 'in partnership with', '#ad'. A denial
     ('this video is not sponsored', 'no sponsor') is not one, and neither is a disclaimer about sponsors in general."""
     if not AD_LINE_RE.search(line) or NOT_AD_LINE_RE.search(line):
+        return False
+    if CONTACT_LINE_RE.search(line) and not STRONG_AD_LINE_RE.search(line):
         return False
     return bool(STRONG_AD_LINE_RE.search(line)) or not DISCLAIMER_LINE_RE.search(line)
 CHAPTER_RE = re.compile(r"^\s*(?:\d+:)?\d{1,2}:\d{2}\s*[-–—:]?\s*(.+)$")
 STOPWORDS = {"the", "this", "video", "sponsored", "sponsor", "by", "thanks", "to", "for", "and", "with", "check", "out",
              "get", "use", "code", "off", "free", "trial", "link", "description", "below", "today", "ad", "our", "my",
              "try", "learn", "click", "visit", "download", "start", "join", "sign", "head", "watch", "subscribe", "thank"}
+
+
+# Capitalized in the small print of an offer ("Banking services and Chime Card", "Not valid on Limited Edition").
+SMALL_PRINT = {"terms", "conditions", "limited", "edition", "annual", "percentage", "yields", "savings", "banking", "bank", "card", "bonus",
+               "checking", "insurance", "united", "states", "supported", "presented", "not", "some", "see", "find", "take", "christmas"}
+URL_PATH_RE = re.compile(r"(\b[\w-]{1,63}(?:\.[\w-]{1,63}){1,5})/\S*")
+
+
+def sponsor_sentences(line):
+    """The sentences of a sponsor line that carry its marker, code, offer or link: the others are about the video."""
+    said = [x for x in re.split(r"(?<=[a-z0-9)?!][.?!])\s+", line) if AD_LINE_RE.search(x) or OFFER_LINE_RE.search(x) or CODE_RE.search(x) or DOMAIN_RE.search(x)]
+    return URL_PATH_RE.sub(r"\1", " ".join(said) or line)
 
 
 SOCIAL_HOSTS = ("youtube.", "youtu.be", "instagram.", "twitter.", "x.com", "tiktok.", "facebook.", "patreon.", "discord.",
@@ -396,13 +415,14 @@ def is_social(domain):
     return d.startswith(SOCIAL_HOSTS)
 
 
-def extract_hints(description):
+def extract_hints(description, clean=True):
     """Brands, promo codes, sponsor links and chapter titles from the video description.
 
     Only a SPONSOR LINE contributes brands and links: a line with an (ad)/sponsor/partner marker, a promo code or an
     offer, or the line right after such a line (a "Sponsor:" header followed by the link). Every other link in the
     description (the creator's own shop, socials, sources) is ignored: hint terms count as sponsor cues for the skip
-    gate, so they must not include the creator's own things."""
+    gate, so they must not include the creator's own things.
+    clean=False keeps every capitalized word of those lines: stored model outputs are keyed by the hints they were asked with."""
     hints = {"brands": [], "codes": [], "domains": [], "chapters": [], "chapter_times": []}
     if not description:
         return hints
@@ -433,6 +453,12 @@ def extract_hints(description):
         offer_link = bool(OFFER_LINE_RE.search(line)) and any(not is_social(d) for d in DOMAIN_RE.findall(line))
         if marked or offer_link:
             caps = re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", line)
+            if clean:
+                own = set(re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", sponsor_sentences(line)))
+                linked = {x for d in DOMAIN_RE.findall(line) if not is_social(d) for x in re.split(r"[.-]", d.split("/")[0].lower())}
+                line = URL_PATH_RE.sub(r"\1", line)
+                caps = [w for w in re.findall(r"\b[A-Z][A-Za-z0-9]{2,}\b", line)
+                        if w.lower() in linked or w in own and w.lower() not in SMALL_PRINT]
             first_tok = line.split()[0].strip(".,:;!?()[]\"'") if line.split() else ""
             for w in caps:
                 if w.lower() in STOPWORDS or w in hints["codes"] or stats.is_generic(w):
@@ -3182,7 +3208,7 @@ def start_or_get_job(video_id, lang, lines, title="", meta=None, alines=None, al
     model_ready()   # refreshed here, because cache_valid asks for it under the lock and an Ollama that hangs takes 2 s to say no
     paid = meta.get("paid_promotion")
     inputs = inputs_digest(thash, title, description, paid, alines, lines)
-    hints = extract_hints(description)
+    hints = extract_hints(description, clean=not model_ready())
     terms = hint_terms(hints, meta.get("creator", ""))
     same = alines is None
     # Fields every job has, whether it is computed or served from the cache (stats need them either way).

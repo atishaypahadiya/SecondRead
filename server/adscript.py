@@ -4,6 +4,7 @@ Used when the model is not installed. The phrase lists come from reading the ad 
 A wrong skip is worse than a missed ad, so an opener alone is only labeled: a skip also needs an offer, or an
 explicit return to the show.
 """
+import bisect
 import difflib
 import functools
 import re
@@ -11,10 +12,12 @@ import re
 import admatch
 import adphrases
 
-SCRIPT_VERSION = 5
+SCRIPT_VERSION = 6
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show
+INTRODUCTION_S = 15.0
+MAX_SECTION_S = 420.0       # a sponsored game or sketch between a sponsor's introduction and its offer
 SAME_READ_S = 75.0          # ... unless the same brand's link comes up again, or the show has not come back from its break
 GAP_BEFORE_OFFER_S = 80.0   # a scripted read can run over a minute before its first link or code
 GAP_AFTER_OFFER_S = 26.0    # links and codes are repeated within seconds; a longer silence means the read is over
@@ -483,6 +486,23 @@ def new_name(track, w):
     return max(best)[1] if best else ""
 
 
+def section_word(track, a, b, end):
+    """What the sponsor sells, if the stretch from its introduction (words a to b) to its offer (up to word end) is about
+    it: a word said with the introduction, over and over right after it, at the offer again, and hardly anywhere else.
+    A disclosure followed by the video, and its read later, has none."""
+    said = [letters(w[2]) for w in track.words]
+    t0, t1 = track.words[b][1], track.words[end][1]
+    for x in dict.fromkeys(said[b + 1 if b - a < 3 else a:b + 9]):
+        if len(x) < 5 or x.startswith("sponsor") or x in HINDI_SMALL:
+            continue
+        at = [k for k, y in enumerate(said) if len(y) >= 5 and (y.startswith(x) or x.startswith(y))]
+        inside = [k for k in at if a <= k <= end]
+        soon = sum(1 for k in inside if 0 < track.words[k][0] - t0 <= 75)
+        if soon >= 3 and len(inside) >= 5 and len(inside) >= 0.7 * len(at) and t1 - track.words[inside[-1]][0] <= 40:
+            return x
+    return ""
+
+
 def segment(track, start_w, end_w, brand, evidence, reason, action):
     return {"start": round(track.words[start_w][0], 2), "end": round(track.words[end_w][1], 2),
             "start_line": track.line_of[start_w], "end_line": track.line_of[end_w], "category": "sponsor", "style": "read",
@@ -523,7 +543,8 @@ def find(lines, terms=(), brands=(), creator="", unsure=None, confirmed=()):
             if letters(x) in own or f"code {x}".lower() in track.text.lower():
                 continue
             if (not said and letters(x) in inside) or (said and difflib.SequenceMatcher(None, said, letters(x)).ratio() >= 0.6):
-                return x
+                whole = brand and all(letters(p) in {letters(b) for b in brands} for p in brand.split())   # "Blue Thread Foundation"
+                return brand if whole else x
         if brand:
             return brand
         return domain_name(" ".join(w[2] for w in track.words[a:b + 1])).capitalize()
@@ -621,4 +642,22 @@ def find(lines, terms=(), brands=(), creator="", unsure=None, confirmed=()):
         taken.append((seg["start"], seg["end"]))
     skips = [s for s in out if s["action"] == "skip"]
     out = [s for s in out if s["action"] == "skip" or not any(s["start"] < k["end"] and k["start"] < s["end"] for k in skips)]
+    out.sort(key=lambda s: s["start"])
+    starts = [w[0] for w in track.words]
+    for s, n in list(zip(out, out[1:])):
+        if s["action"] == "skip" and s["end"] - s["start"] >= INTRODUCTION_S or n["action"] != "skip" or not 0 < n["start"] - s["end"] <= MAX_SECTION_S or TEASE.search(s["evidence"]):
+            continue
+        a, b, end = (bisect.bisect_left(starts, t - 0.005) for t in (s["start"], s["end"], n["end"]))
+        if letters(s["brand"]) and letters(n["brand"]) and letters(s["brand"]) != letters(n["brand"]):
+            continue
+        if section_word(track, a, max(a, b - 1), min(end, len(starts)) - 1):
+            brand = s["brand"] or n["brand"] or (brands[0] if len(brands) == 1 else "")
+            section = {**s, "end": n["start"], "end_line": max(s["end_line"], n["start_line"] - 1), "brand": brand, "action": "show",
+                       "confidence": 0.8, "reason": "sponsored section: its sponsor's offer closes it"}
+            if s["action"] == "skip":
+                section.update(start=s["end"], start_line=s["end_line"])
+                s["brand"] = brand
+                out.append(section)
+            else:
+                s.update(section)
     return sorted(out, key=lambda s: s["start"])
