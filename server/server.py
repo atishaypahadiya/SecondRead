@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import admemory  # server/admemory.py: the wording of ads already skipped here
 import adscript  # server/adscript.py: sponsor reads by rules alone, for when the model is not installed
 import intel  # server/intel.py: ad intelligence (tier-1 metrics, idle-only tier-2 Qwen analysis)
 import stats  # server/stats.py: SQLite store, brand normalization, metrics, dashboard
@@ -68,6 +69,7 @@ MODEL = "qwen3:14b"                                   # refine + word pass (and 
 # with >= 32 GB. Default: one model for everything.
 DETECT_MODEL_PREF = env("DETECT_MODEL").strip() or MODEL
 DETECT_MODEL = MODEL                                  # resolved at startup
+ad_memory = admemory.Memory()
 SCRIPT_TAG = f"rules-{adscript.SCRIPT_VERSION}"           # the "model" of a result made without one
 BIT_MODEL = env("BIT_MODEL").strip() or "qwen3:4b"        # second opinion on the rules' unsure offers; "off" disables it
 BITS_AT_ONCE = 3            # more at once is no faster on one GPU (measured on an M4 Pro: 2.0 s a bit alone, 1.7-1.9 s with 4 or 8)
@@ -2396,6 +2398,51 @@ def check_bits(job, bits):
             publish(job)
 
 
+def remember_ads(video_id, lines, segments):
+    ad_memory.learn(video_id, lines, [(s["start"], s["end"]) for s in segments if s.get("action") == "skip" and s.get("category") == "sponsor"])
+
+
+def distrust_reported(entry):
+    """A skip reported as wrong: its wording must not cause another one."""
+    lines = load_transcript(entry.get("videoId", "")) if entry.get("kind") == "false_skip" and feedback_complete(entry) else None
+    if lines:
+        ad_memory.distrust(lines, entry["segment"]["start"], entry["segment"]["end"])
+
+
+def load_memory():
+    t0 = time.time()
+    for entry in load_feedback():
+        if VIDEO_ID_RE.match(str(entry.get("videoId", ""))):
+            distrust_reported(entry)
+    for name in os.listdir(CACHE_DIR):
+        video_id = name[:-5]
+        if not name.endswith(".json") or not VIDEO_ID_RE.match(video_id):
+            continue
+        cached = load_cache(video_id)
+        try:
+            if cached and not cached.get("partial") and video_id not in ad_memory.videos:
+                remember_ads(video_id, cached.get("transcript") or [], cached.get("segments") or [])
+        except (KeyError, TypeError, ValueError) as e:
+            log(f"[{video_id}] memory: unreadable result left out ({e!r})")
+    log(f"memory: the ads of {len(ad_memory.videos)} videos, read in {time.time() - t0:.1f}s")
+
+
+def apply_memory(job):
+    """Ad wording known from other videos: carry a skip over an edge it runs past, and skip a long passage nothing else found."""
+    skips = [s for s in job["final"] if s.get("action") == "skip" and s.get("category") == "sponsor"]
+    edges, new = admemory.improve(ad_memory, job["video_id"], job["lines"], [(s["start"], s["end"]) for s in skips])
+    for k, (a, b) in edges.items():
+        log(f"[{job['video_id']}] memory: {fmt_time(skips[k]['start'])}-{fmt_time(skips[k]['end'])} runs on, now {fmt_time(a)}-{fmt_time(b)}")
+        skips[k].update(start=round(a, 2), end=round(b, 2), line_start=round(a, 2), line_end=round(b, 2))
+    for a, b in new:
+        seg = {"start": round(a, 2), "end": round(b - END_INSET_S, 2), "category": "sponsor", "style": "read", "brand": "", "confidence": 0.95,
+               "evidence": " ".join(w[3] for w in admemory.spoken(job["lines"], a, b)[:24])[:300], "action": "skip", "source": "memory",
+               "reason": "the same wording was an ad in another video"}
+        seg.update(line_start=seg["start"], line_end=seg["end"])
+        job["final"] = [f for f in job["final"] if not (f.get("source") == "script" and overlaps(f, seg))] + [seg]
+        log(f"[{job['video_id']}] memory: skip {fmt_time(a)}-{fmt_time(b)} (the same wording was an ad in another video)")
+
+
 def script_segments(job, confirmed=()):
     """The rules-only sponsor reads, cut on the original track. What a creator's own ad chapter already covers is left to it."""
     lines, alines, out = job["lines"], job["alines"], []
@@ -2438,6 +2485,7 @@ def plan_job(job):
         if chapter_segs:
             publish(job)   # a chapter skip need not wait for the phrase rules
         job["final"].extend(script_segments(job))
+        apply_memory(job)
         bits = unsure_bits(job)
         if bits and not installed(BIT_MODEL):
             bits = []
@@ -2890,6 +2938,7 @@ def finish_job(job):
     log_segments(video_id, segments)
     settle_instant(video_id, segments, "re-analyzed: the transcript, the metadata or the versions differ from the stored result")
     job["validated_at"] = time.time()   # made from the captions just now (the cache file is written below)
+    remember_ads(video_id, job["lines"], segments)
     seg_ids = record_stats(job, segments)  # also sets brand_canonical on each segment, so it comes before the save
     save_cache(video_id, {"videoId": video_id, "versions": versions(), "hash": job["hash"], "inputs": job.get("inputs"),
                           "lang": job["lang"], "title": job["title"], "meta": job_meta(job), "model": SCRIPT_TAG if job.get("rules_only") else MODEL,
@@ -3027,7 +3076,7 @@ def worker_step():
     with work_available:
         job = pick_job()
         if job is None:
-            pending = intel.pending_analysis(1)
+            pending = intel.pending_analysis(1) if _model_ready[1] else []   # as of the last request: no asking Ollama while idle
             if not pending:
                 work_available.wait(timeout=1.0)
                 return None
@@ -3467,6 +3516,7 @@ class Handler(BaseHTTPRequestHandler):
             entry, err = record_feedback(data)
             if err:
                 return self.send_json(400, {"error": err})
+            distrust_reported(entry)
             return self.send_json(200, {"ok": True})
         vid = str(data.get("videoId", ""))
         if not VIDEO_ID_RE.match(vid):
@@ -3578,6 +3628,7 @@ def main():
         f"({'reachable' if ollama_available() else 'NOT available'}); versions {versions()}")
     threading.Thread(target=warm_models, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=load_memory, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

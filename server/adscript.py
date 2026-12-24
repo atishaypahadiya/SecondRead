@@ -12,7 +12,7 @@ import re
 import admatch
 import adphrases
 
-SCRIPT_VERSION = 6
+SCRIPT_VERSION = 7
 
 MAX_READ_S = 240.0
 PITCH_STARTS_S = 17.0       # a long read starts selling at once; "more about them at the end" goes back to the show

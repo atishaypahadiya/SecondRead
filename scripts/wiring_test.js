@@ -389,6 +389,29 @@ setTimeout(() => {
     };
     const early = failClosed(0), late = failClosed(15);
 
+    // ---- polling: a server that answers slower than the poll interval is asked again only after it has answered
+    const slow = (() => {
+      const fast = (fn, ms) => setTimeout(fn, ms >= 1000 && ms <= 3000 ? 3 : Math.min(ms || 0, 1000));   // 3 ms polls, 9 ms answers
+      const seen = { polls: 0, open: 0, most: 0 };
+      const listeners = [];
+      const w = { addEventListener: (t, fn) => { if (t === 'message') listeners.push(fn); }, removeEventListener() {},
+                  postMessage: (d) => {
+                    const data = d && d.type === 'getMeta' ? pageMeta : d && d.type === 'getCaptions' ? pageReply : null;
+                    if (data) setTimeout(() => listeners.slice().forEach((fn) => fn({ source: w, data })), 1);
+                  } };
+      vm.runInNewContext(src.content, { ...contentSandbox, window: w, setTimeout: fast, clearTimeout,
+        setInterval: (fn, ms) => setInterval(fn, ms === 2000 ? 3 : 100000), clearInterval,
+        document: { ...contentSandbox.document, getElementById: () => makeEl(), querySelector: () => null },
+        chrome: { ...contentSandbox.chrome, runtime: { ...contentSandbox.chrome.runtime, onMessage: { addListener() {} },
+          sendMessage: (msg, cb) => {
+            if (msg.type !== 'poll') { setTimeout(() => cb(msg.type === 'analyze' ? { ok: true, status: 'queued', segments: [] } : { ok: false }), 0); return; }
+            seen.polls += 1; seen.open += 1; seen.most = Math.max(seen.most, seen.open);
+            const n = seen.polls;
+            setTimeout(() => { seen.open -= 1; cb({ ok: true, status: n >= 3 ? 'done' : 'classifying', segments: [] }); }, 9);
+          } } } }, { filename: 'content.js (slow server)' });
+      return seen;
+    })();
+
     // ---- clean hit: the stored result is on screen, the page reports the same duration and description, the
     // server says they match -> no caption read at all (page.js is never asked for captions), and it still skips
     const clean = (() => {
@@ -420,7 +443,10 @@ setTimeout(() => {
         if (c.video.handlers.timeupdate) c.video.handlers.timeupdate();
         check(c.video.currentTime === SEG.start + 5, `fail closed (${name}): an unvalidated stored result still skipped (currentTime ${c.video.currentTime})`);
       }
-      finish(body);
+      setTimeout(() => {
+        check(slow.polls === 3 && slow.most === 1, `slow server: ${slow.polls} polls, up to ${slow.most} at once (expected 3, one at a time, none after "done")`);
+        finish(body);
+      }, 100);
     }, 60);
     return;
   }, 50);

@@ -50,6 +50,8 @@ def set_logger(fn):
 def init():
     with stats._lock, stats.connect() as c:
         c.executescript(SCHEMA)
+        # asked of a model that was not installed: unanswered, not failed
+        c.execute("DELETE FROM ad_analysis WHERE analysis IS NULL AND error LIKE '%ollama http 404%'")
 
 
 # ---------------------------------------------------------------------------

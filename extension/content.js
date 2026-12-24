@@ -277,15 +277,16 @@
     if (res.status === 'done' || res.status === 'error') return;
 
     let timer = null;
-    const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
-    state.cleanups.push(stop);
-    timer = setInterval(async () => {
+    state.cleanups.push(() => clearTimeout(timer));
+    // Each poll waits for the last one's answer: on a slow server an interval piled them up, and an old answer could land after "done".
+    const poll = async () => {
       const r = await send({ type: 'poll', videoId });
-      if (!alive()) { stop(); return; }
-      if (!r.ok) { logErr('server:', r.error); withdrawInstant(state, `server: ${r.error}`); serverErrorBadge(r.error); stop(); return; }
+      if (!alive()) return;
+      if (!r.ok) { logErr('server:', r.error); withdrawInstant(state, `server: ${r.error}`); serverErrorBadge(r.error); return; }
       handleJob(videoId, r);
-      if (r.status === 'done' || r.status === 'error') stop();
-    }, POLL_MS);
+      if (r.status !== 'done' && r.status !== 'error') timer = setTimeout(poll, POLL_MS);
+    };
+    timer = setTimeout(poll, POLL_MS);
   }
 
   function handleJob(videoId, job) {

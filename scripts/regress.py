@@ -825,6 +825,44 @@ def unit_checks():
         server.covered({"start": 120.0, "end": 340.0}, found), server.covered({"start": 400.0, "end": 420.0}, found),
         server.covered({"start": 212.0, "end": 390.0}, holed)],
        [False, True, True, False, False])
+    # ---- memory: ad wording from other videos
+    import admemory
+    copy = ("Running a shop means a hundred small jobs every single day and Lumen does the dull ones for you so that you can spend the evening "
+            "with people you like instead. Get started at lumen.com/bridges. Rules and restrictions may apply.")
+
+    def video(*said):
+        out, t = [], 0.0
+        for text in said:
+            words = [[round(t + 0.4 * k, 2), round(t + 0.4 * k + 0.35, 2), w] for k, w in enumerate(text.split())]
+            out.append({"start": words[0][0], "end": words[-1][1], "text": text, "words": words})
+            t = words[-1][1] + 0.5
+        return out
+    first, second = video("Old bridges are heavy.", copy, "All right, welcome back."), video("Now for the next arch.", copy, "All right, welcome back. It fell twice.")
+    ad = (second[1]["start"], second[1]["end"])
+    memory = admemory.Memory()
+    memory.learn("first", first, [(first[1]["start"], first[2]["end"])])   # its skip ran over into the show
+    cut = second[1]["words"][-6][0]
+    eq("memory: a skip that stops early runs on to the end of the known wording, never into the show",
+       admemory.improve(memory, "second", second, [(ad[0], cut)]), ({0: ad}, []))
+    eq("memory: a long passage known from another video is an ad by itself; the video it was learned from proves nothing about itself",
+       [admemory.improve(memory, "second", second, []), admemory.improve(memory, "first", first, [])], [({}, [ad]), ({}, [])])
+    talk_about = video("Now for the next arch.", "Lumen is a shop tool and I pay for Lumen myself. Get started at lumen.com/bridges if you like, or do not.")
+    eq("memory: the sponsor's name, or a sentence of its script, is not enough", admemory.improve(memory, "third", talk_about, []), ({}, []))
+    memory.distrust(first, first[1]["start"], first[1]["end"])
+    eq("memory: wording reported as a wrong skip is never acted on again", admemory.improve(memory, "second", second, []), ({}, []))
+    # ---- idle: nothing is asked of a model that is not installed (each ad was stored as failed, for good)
+    keep_idle = (server._model_ready, server.pick_job, server.intel.pending_analysis, server.intel.run_analysis)
+    ran = []
+    server.pick_job, server.intel.pending_analysis = (lambda: None), (lambda n: [{"id": 1}])
+    server.intel.run_analysis = lambda *a: ran.append(1)
+    try:
+        for ready in (False, True):
+            server._model_ready = (time.time(), ready)
+            server.worker_step()
+            ran.append(ready)
+    finally:
+        server._model_ready, server.pick_job, server.intel.pending_analysis, server.intel.run_analysis = keep_idle
+    eq("idle: the ad analysis waits until the model is installed", ran, [False, 1, True])
     # ---- description: only the sponsor's own sentence names a brand; staff credits and small print do not
     eq("hints: ordinary capitalized words around a sponsor are not brands",
        [server.extract_hints(d)["brands"] for d in (
